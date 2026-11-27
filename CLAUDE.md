@@ -10,3 +10,7 @@
   Leave "Checked:" as TODO. I will fill it in after testing it myself.
 - All comments, commit messages and docs must be in English.
 - Prefer small commits with clear messages.
+- When I'm stuck, give hints in steps (direction -> steps -> the key line)
+  instead of a full solution.
+- When reviewing my code, point out problems and explain why. Let me make
+  the fix myself.
