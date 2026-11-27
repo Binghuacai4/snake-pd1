@@ -6,3 +6,15 @@ SRC    = $(wildcard src/*.c)
 
 snake.exe: $(SRC)
 	$(CC) $(CFLAGS) $(SRC) -o $@ $(LIBS)
+
+
+# [AI-assisted: Claude] Web build with Emscripten.
+# Run D:\tools\emsdk\emsdk_env.bat in the same Command Prompt first.
+RAYLIB_WEB ?= D:/tools/raylib/src
+WEBFLAGS    = -Os -Wall -std=c99 -DPLATFORM_WEB -s USE_GLFW=3 -s ASYNCIFY
+
+web: $(SRC)
+	python -c "import os; os.makedirs('build/web', exist_ok=True)"
+	emcc $(SRC) -o build/web/index.html $(WEBFLAGS) -I$(RAYLIB_WEB) $(RAYLIB_WEB)/libraylib.web.a --shell-file $(RAYLIB_WEB)/minshell.html
+
+.PHONY: web
