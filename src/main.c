@@ -1,5 +1,8 @@
 #include "raylib.h"
-// [AI-assisted: Claude] Minimal raylib window to verify the setup.
+// [AI-assisted: Claude] Main loop skeleton that works on both desktop and web.
+// Checked: built and ran on desktop (gcc) and web (Emscripten); the frame
+// counter keeps increasing, which shows the Game state persists between
+// frames without global variables.
 int main(void)
 {
     InitWindow(800, 600, "Snake test");
