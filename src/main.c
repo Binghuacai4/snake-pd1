@@ -2,7 +2,9 @@
 // Checked: built and ran on desktop (gcc) and web (Emscripten); the frame
 // counter keeps increasing, which shows the Game state persists between
 // frames without global variables.
+#include <stdio.h>
 #include <stdlib.h>
+#include "map.h"
 #include "raylib.h"
 #if defined(PLATFORM_WEB)
 #include <emscripten/emscripten.h>
@@ -27,6 +29,18 @@ static void UpdateDrawFrame(void *arg)
 
 int main(void)
 {
+        // Temporary test for the map module.
+    Map *testMap = CreateMap(10, 8);
+    if (testMap == NULL) {
+        printf("CreateMap failed\n");
+        return 1;
+    }
+    printf("Map created: %d x %d\n", testMap->width, testMap->height);
+    FreeMap(testMap);
+
+    if (CreateMap(3, 8) == NULL) {
+        printf("CreateMap(3, 8) returned NULL as expected\n");
+    }
     Game *game = malloc(sizeof(Game));
     if (game == NULL) return 1;
     game->frameCount = 0;
