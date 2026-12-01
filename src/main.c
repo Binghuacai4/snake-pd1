@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "map.h"
+#include "snake.h"
 #include "raylib.h"
 #if defined(PLATFORM_WEB)
 #include <emscripten/emscripten.h>
@@ -32,6 +33,7 @@ typedef enum {
 typedef struct {
     GameState state;
     Map *map;         // NULL until a map has been created
+    Snake *snake;     // NULL until the game starts (created after the map)
     // [AI-assisted: Claude Code] Menu input. Two text fields (0 = width,
     // 1 = height), each a tiny char buffer. We keep the typed text as a string
     // and only convert it to a number when the player presses Enter.
@@ -70,6 +72,7 @@ static Game *CreateGame(void)
 
     game->state = STATE_MENU;
     game->map = NULL;               // no map yet; DestroyGame handles NULL
+    game->snake = NULL;             // no snake yet either
     game->showError = 0;
     game->frameCount = 0;
     ResetInput(game);
@@ -84,8 +87,26 @@ static void DestroyGame(Game *game)
     if (game == NULL) {
         return;
     }
-    FreeMap(game->map);   // FreeMap already ignores NULL
+    FreeSnake(game->snake);   // created last, so freed first
+    FreeMap(game->map);       // FreeMap already ignores NULL
     free(game);
+}
+
+// [AI-assisted: Claude Code] Work out how big one cell is and where the grid
+// starts on screen. DrawMap and DrawSnake both need the same numbers, so they
+// share this function instead of copying the math. The three results come back
+// through pointers because a C function can only return one value.
+// Checked: 12x8 gives cell 66 and offset (4, 36); 40x5 gives cell 20 and
+// offset (0, 250); 5x5 gives cell 120 and offset (100, 0). All match a hand
+// calculation, and the map is still drawn centered with square cells.
+static void GetMapLayout(const Map *map, int *cellSize, int *offsetX, int *offsetY)
+{
+    *cellSize = SCREEN_WIDTH / map->width;
+    if (SCREEN_HEIGHT / map->height < *cellSize) {
+        *cellSize = SCREEN_HEIGHT / map->height;
+    }
+    *offsetX = (SCREEN_WIDTH - *cellSize * map->width) / 2;
+    *offsetY = (SCREEN_HEIGHT - *cellSize * map->height) / 2;
 }
 
 // [AI-assisted: Claude Code] Draw the map as a grid of squares, scaled to fit
@@ -95,12 +116,10 @@ static void DestroyGame(Game *game)
 // centered in the window.
 static void DrawMap(const Map *map)
 {
-    int cellSize = SCREEN_WIDTH / map->width;
-    if (SCREEN_HEIGHT / map->height < cellSize) {
-        cellSize = SCREEN_HEIGHT / map->height;
-    }
-    int offsetX = (SCREEN_WIDTH - cellSize * map->width) / 2;
-    int offsetY = (SCREEN_HEIGHT - cellSize * map->height) / 2;
+    int cellSize;
+    int offsetX;
+    int offsetY;
+    GetMapLayout(map, &cellSize, &offsetX, &offsetY);
 
     for (int y = 0; y < map->height; y++) {
         for (int x = 0; x < map->width; x++) {
@@ -115,6 +134,31 @@ static void DrawMap(const Map *map)
     }
 }
 
+// [AI-assisted: Claude Code] Draw every snake segment as a filled square.
+// Segment i sits at body[(head + i) % capacity]; i = 0 is the head (lighter
+// green so you can tell which end is which). This is the placeholder look;
+// the sprites will replace the rectangles later.
+// Checked: after entering a map size, the snake is visible in the middle of
+// the map, drawn on top of the grid.
+static void DrawSnake(const Map *map, const Snake *snake)
+{
+    int cellSize;
+    int offsetX;
+    int offsetY;
+    GetMapLayout(map, &cellSize, &offsetX, &offsetY);
+
+    for (int i = 0; i < snake->length; i++) {
+        int index = (snake->head + i) % snake->capacity;
+        Color color = GREEN;
+        if (i == 0) {
+            color = LIME;
+        }
+        DrawRectangle(offsetX + snake->body[index].x * cellSize,
+                      offsetY + snake->body[index].y * cellSize,
+                      cellSize, cellSize, color);
+    }
+}
+
 // [AI-assisted: Claude Code] Turn the two typed strings into numbers and try
 // to build the map. CreateMap already rejects sizes outside the allowed range
 // (it returns NULL), so we reuse that check instead of repeating it here.
@@ -125,15 +169,31 @@ static void TryStartGame(Game *game)
     int width = atoi(game->inputText[0]);    // "12" -> 12, "" -> 0
     int height = atoi(game->inputText[1]);
 
+    FreeSnake(game->snake);                  // safe when NULL; helps restarts
+    game->snake = NULL;
     FreeMap(game->map);                      // safe when NULL; helps restarts
     game->map = CreateMap(width, height);
     if (game->map == NULL) {
         game->showError = 1;                 // invalid size: ask again
         ResetInput(game);
-    } else {
-        game->showError = 0;
-        game->state = STATE_PLAYING;
+        return;
     }
+
+    // [AI-assisted: Claude Code] The snake can never be longer than the number
+    // of cells, so capacity = width * height. It starts with 3 segments,
+    // head in the middle of the map, facing right.
+    game->snake = CreateSnake(width * height);
+    if (game->snake == NULL) {
+        FreeMap(game->map);                  // undo the map, then ask again
+        game->map = NULL;
+        game->showError = 1;
+        ResetInput(game);
+        return;
+    }
+    PlaceSnake(game->snake, width / 2, height / 2, 3);
+
+    game->showError = 0;
+    game->state = STATE_PLAYING;
 }
 
 // [AI-assisted: Claude Code] Handle one frame of menu input: digits are
@@ -217,6 +277,7 @@ static void UpdateDrawFrame(void *arg)
         break;
     case STATE_PLAYING:
         DrawMap(game->map);
+        DrawSnake(game->map, game->snake);
         break;
     case STATE_GAMEOVER:
         DrawText("GAME OVER (todo)", 20, 20, 20, GREEN);

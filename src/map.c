@@ -14,7 +14,9 @@ Map *CreateMap(int width, int height)
     }
 
     Map *map = malloc(sizeof(Map));
-    if (map == NULL) return NULL;
+    if (map == NULL) {
+        return NULL;
+    }
 
     map->width = width;
     map->height = height;
@@ -49,7 +51,9 @@ Map *CreateMap(int width, int height)
 // Free everything CreateMap allocated, in reverse order.
 void FreeMap(Map *map)
 {
-    if (map == NULL) return;
+    if (map == NULL) {
+        return;
+    }
 
     for (int y = 0; y < map->height; y++) {
         free(map->cells[y]);   // 1. each row
