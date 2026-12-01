@@ -31,7 +31,8 @@
 // Checked: in play, the game opens on the main screen and moves through the
 // skin screen, size menu, play and game over screens as expected.
 typedef enum {
-    STATE_TITLE,      // main screen: Start / Skin / Exit
+    STATE_TITLE,      // main screen: Start / Items / Skin / Exit
+    STATE_ITEMS,      // what the apple, the stars and the stone do
     STATE_SKIN,       // pick the snake color
     STATE_MENU,       // player enters the map size (step 2)
     STATE_PLAYING,    // the snake is moving
@@ -174,6 +175,28 @@ static void GetMapLayout(const Map *map, int *cellSize, int *offsetX, int *offse
     *offsetY = HUD_HEIGHT + BOARD_MARGIN + (usableHeight - *cellSize * map->height) / 2;
 }
 
+// [AI-assisted: Claude Code] The main color of a booster's star, and the darker
+// color of its shaded side. Each booster has its own: yellow for Speed, cyan for
+// Size Reducer, pink for Extra Life.
+// Checked: screenshots show a yellow, a cyan and a pink star on the map, in the
+// items list and in the HUD message; each is clearly different from the others.
+static Color BoosterStarColor(BoosterType type)
+{
+    switch (type) {
+    case BOOSTER_SIZE_REDUCER:
+        return (Color){ 60, 220, 255, 255 };
+    case BOOSTER_EXTRA_LIFE:
+        return (Color){ 255, 90, 170, 255 };
+    default:
+        return (Color){ 255, 215, 50, 255 };
+    }
+}
+
+static Color BoosterStarDark(BoosterType type)
+{
+    return ColorBrightness(BoosterStarColor(type), -0.4f);
+}
+
 // [AI-assisted: Claude Code] Draw the map: a two-tone checkerboard floor with a
 // border, then whatever sits on each cell (apple, gem or stone). Scaled to fit
 // the window and centered; cell size is an int, so we take the smaller of the
@@ -205,8 +228,9 @@ static void DrawMap(const Map *map)
             // cells[y][x]: row first, then column (see map.h)
             if (map->cells[y][x] == CELL_FOOD) {
                 DrawApple(px, py, cellSize);
-            } else if (map->cells[y][x] == CELL_BOOSTER) {
-                DrawBoosterGem(px, py, cellSize);
+            } else if (IsBoosterCell(map->cells[y][x]) == 1) {
+                BoosterType type = CellToBooster(map->cells[y][x]);
+                DrawStar(px, py, cellSize, BoosterStarColor(type), BoosterStarDark(type));
             } else if (map->cells[y][x] == CELL_OBSTACLE) {
                 DrawStone(px, py, cellSize);
             }
@@ -281,9 +305,11 @@ static void DrawSnake(const Map *map, const Snake *snake, Skin skin)
 // about 22 % were booster foods; on a completely full map it returns 0.
 static int SpawnFood(Map *map, const Snake *snake)
 {
+    // A star's booster is decided right here with rand(), so its color shows
+    // the player what it will give.
     CellType item = CELL_FOOD;
     if (RollBoosterSpawn() == 1) {
-        item = CELL_BOOSTER;
+        item = BoosterToCell(RollBoosterType());
     }
 
     int candidates = 0;
@@ -324,7 +350,7 @@ static int CountFoodOnMap(const Map *map)
     int count = 0;
     for (int y = 0; y < map->height; y++) {
         for (int x = 0; x < map->width; x++) {
-            if (map->cells[y][x] == CELL_FOOD || map->cells[y][x] == CELL_BOOSTER) {
+            if (map->cells[y][x] == CELL_FOOD || IsBoosterCell(map->cells[y][x]) == 1) {
                 count++;
             }
         }
@@ -665,7 +691,7 @@ static void UpdatePlaying(Game *game)
         return;
     }
     int grow = 0;
-    if (target == CELL_FOOD || target == CELL_BOOSTER) {
+    if (target == CELL_FOOD || IsBoosterCell(target) == 1) {
         grow = 1;
     }
     if (SnakeHitsSegment(snake, newX, newY, grow) == 1) {
@@ -683,8 +709,8 @@ static void UpdatePlaying(Game *game)
         if (CheckWin(game) == 1) {
             return;
         }
-        if (target == CELL_BOOSTER) {
-            ApplyBooster(&game->boosters, snake, RollBoosterType());
+        if (IsBoosterCell(target) == 1) {
+            ApplyBooster(&game->boosters, snake, CellToBooster(target));
             PlayEffect(&game->audio, SOUND_BOOSTER);
         } else {
             PlayEffect(&game->audio, SOUND_EAT);
@@ -791,47 +817,49 @@ static void DrawHud(const Game *game)
     if (game->waitingForInput == 1) {
         DrawText("Press WASD to move", 290, 9, HUD_FONT_SIZE, WHITE);
     } else if (game->boosters.messageTimeLeft > 0.0f) {
-        DrawBoosterGem(266, 6, 24);
-        DrawText(TextFormat("Got: %s", BoosterName(game->boosters.lastType)), 296, 9, HUD_FONT_SIZE, YELLOW);
+        BoosterType last = game->boosters.lastType;
+        DrawStar(266, 6, 24, BoosterStarColor(last), BoosterStarDark(last));
+        DrawText(TextFormat("Got: %s", BoosterName(last)), 296, 9, HUD_FONT_SIZE, BoosterStarColor(last));
     }
 }
 
-// ---- Main screen (Start / Skin / Exit) ----
+// ---- Main screen (Start / Items / Skin / Exit) ----
 
 #define TITLE_BUTTON_WIDTH  300
-#define TITLE_BUTTON_HEIGHT 60
+#define TITLE_BUTTON_HEIGHT 48
 
-// [AI-assisted: Claude Code] How many buttons the main screen shows. The web
-// build has no Exit button: a game cannot close a browser tab.
-// Checked: the desktop build reports 3 buttons. The web branch (2 buttons) has
-// not been built yet.
+// [AI-assisted: Claude Code] How many buttons the main screen shows: Start,
+// Items, Skin and Exit. The web build has no Exit button: a game cannot close a
+// browser tab.
+// Checked: the desktop build reports 4 buttons; in real Chrome the web build shows 3
+// (Start, Items, Skin) and no Exit.
 static int GetTitleItemCount(void)
 {
 #if defined(PLATFORM_WEB)
-    return 2;
-#else
     return 3;
+#else
+    return 4;
 #endif
 }
 
 // [AI-assisted: Claude Code] Where button number i sits: centered, stacked
 // downwards. Used for both drawing and mouse hit testing, so they always match.
-// Checked: all three buttons are inside the window, exactly centered, do not
-// overlap each other, and end above the hint text.
+// Checked: all four buttons are inside the window, exactly centered, do not overlap
+// each other, and the last one ends at y = 492, above the hint text.
 static Rectangle GetTitleButton(int i)
 {
     Rectangle button;
     button.x = (SCREEN_WIDTH - TITLE_BUTTON_WIDTH) / 2;
-    button.y = 270 + i * 80;
+    button.y = 270 + i * 58;
     button.width = TITLE_BUTTON_WIDTH;
     button.height = TITLE_BUTTON_HEIGHT;
     return button;
 }
 
-// [AI-assisted: Claude Code] Do what a main screen button says:
-// 0 = Start (go to the size menu), 1 = Skin, 2 = Exit (the main loop sees the flag).
-// Checked: Start goes to the size menu and clears the error flag; Skin opens
-// the skin screen on the equipped skin; Exit sets the exit flag.
+// [AI-assisted: Claude Code] Do what a main screen button says: 0 = Start (go to
+// the size menu), 1 = Items, 2 = Skin, 3 = Exit (the main loop sees the flag).
+// Checked: Start goes to the size menu and clears the error flag; Items opens the items
+// screen; Skin opens the skin screen on the equipped skin; Exit sets the exit flag.
 static void ActivateTitleItem(Game *game, int item)
 {
     PlayEffect(&game->audio, SOUND_CLICK);
@@ -840,6 +868,8 @@ static void ActivateTitleItem(Game *game, int item)
         ResetInput(game);
         game->showError = 0;
     } else if (item == 1) {
+        game->state = STATE_ITEMS;
+    } else if (item == 2) {
         game->skinPreview = game->skinIndex;   // open on the skin in use
         game->state = STATE_SKIN;
     } else {
@@ -926,13 +956,15 @@ static void DrawTitleSnake(Skin skin)
 }
 
 // [AI-assisted: Claude Code] The main screen. From back to front: checkerboard
-// background, an apple and a gem floating up and down, the title with a drop
-// shadow, a tagline and the player's progress, the crawling snake, and the
-// buttons (the highlighted one has a pixel arrow on each side that moves in and
-// out), then the key hints. All colors come from the equipped skin.
-// Checked: screenshots with each button highlighted in two skins and the same screen in
-// real Chrome (2 buttons, no Exit): pixel apple and gem, shadowed title, arrows and
-// buttons all sharp and nothing overlaps. The motion is seen only while the game runs.
+// background, an apple and a star (it changes color every second) floating up and
+// down, the title with a drop shadow, a tagline and the player's progress, the
+// crawling snake, and the buttons (the highlighted one has a pixel arrow on each
+// side that moves in and out), then the key hints. All colors come from the
+// equipped skin.
+// Checked: screenshots with each button highlighted in two skins, and the same screen
+// in real Chrome (3 buttons, no Exit): the star in the corner changes color, the four
+// buttons fit above the hints and nothing overlaps. The motion is seen only while the
+// game runs.
 static void DrawTitle(const Game *game)
 {
     Skin skin = GetSkin(game->skinIndex);
@@ -941,8 +973,9 @@ static void DrawTitle(const Game *game)
     DrawMenuBackground();
 
     // Decorations next to the title; each one bobs with a different phase.
+    BoosterType shown = (BoosterType)(((int)time) % BOOSTER_COUNT);
     DrawApple(80, (int)(95 + sinf(time * 2.0f) * 8.0f), 80);
-    DrawBoosterGem(640, (int)(100 + sinf(time * 2.0f + 1.5f) * 8.0f), 80);
+    DrawStar(640, (int)(100 + sinf(time * 2.0f + 1.5f) * 8.0f), 80, BoosterStarColor(shown), BoosterStarDark(shown));
 
     DrawShadowTitle("SNAKE", 70, FONT_TITLE, skin.head);
     DrawAccentLine(198, 260, skin.body);
@@ -955,7 +988,7 @@ static void DrawTitle(const Game *game)
     // covers a label.
     DrawTitleSnake(skin);
 
-    const char *labels[3] = { "Start", "Skin", "Exit" };
+    const char *labels[4] = { "Start", "Items", "Skin", "Exit" };
     for (int i = 0; i < GetTitleItemCount(); i++) {
         Rectangle button = GetTitleButton(i);
         DrawUiButton(button, labels[i], FONT_MEDIUM, game->titleSelected == i, skin);
@@ -1156,6 +1189,97 @@ static void DrawSkinScreen(const Game *game)
     DrawCenteredText("A / D or arrows to change  -  Enter or Esc to go back", 556, FONT_SMALL, UI_TEXT_DIM);
 }
 
+// ---- Items screen ----
+
+// [AI-assisted: Claude Code] The Back button on the items screen.
+// Checked: the button is centered, below the list panel and above the hint line.
+static Rectangle GetItemsButton(void)
+{
+    return (Rectangle){ (SCREEN_WIDTH - 200) / 2.0f, 508.0f, 200.0f, 44.0f };
+}
+
+// [AI-assisted: Claude Code] Enter, Esc or a click on Back returns to the main screen.
+// Checked: in real Chrome, clicking the Items button opened the items screen and Esc
+// returned to the main screen. The Enter key and the Back button use the same code but
+// were not exercised in this run.
+static void UpdateItems(Game *game)
+{
+    int back = 0;
+    if (IsKeyPressed(KEY_ENTER) == 1 || IsKeyPressed(KEY_ESCAPE) == 1) {
+        back = 1;
+    }
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) == 1 &&
+        CheckCollisionPointRec(GetMousePosition(), GetItemsButton()) == 1) {
+        back = 1;
+    }
+    if (back == 1) {
+        PlayEffect(&game->audio, SOUND_CLICK);
+        game->state = STATE_TITLE;
+    }
+}
+
+// [AI-assisted: Claude Code] One line of the items list: the item's name (in its
+// own color) and, under it, what it does. The picture is drawn by the caller.
+// Checked: the five rows in the screenshots each show a colored name with a readable
+// line under it.
+static void DrawItemText(int rowY, const char *name, Color nameColor, const char *description)
+{
+    DrawText(name, 170, rowY + 2, FONT_MEDIUM, nameColor);
+    DrawText(description, 170, rowY + 34, FONT_SMALL, UI_TEXT_SOFT);
+}
+
+// [AI-assisted: Claude Code] The items screen: a picture, a name and a one-line
+// explanation for the apple, each of the three stars and the stone. The numbers in
+// the explanations come from the same defines the game uses (points, seconds,
+// segments), so they stay correct when those values are changed.
+// Checked: screenshots (desktop render and real Chrome) show the apple, the three stars
+// and the stone with correct, fitting text; the numbers (+100, 5 s, 3 apples, x3, 3
+// segments, 25 %) match the defines in booster.h.
+static void DrawItemsScreen(const Game *game)
+{
+    Skin skin = GetSkin(game->skinIndex);
+    Vector2 mouse = GetMousePosition();
+
+    DrawMenuBackground();
+    DrawShadowTitle("ITEMS", 26, FONT_HEADING, skin.head);
+    DrawAccentLine(108, 200, skin.body);
+    DrawCenteredText(TextFormat("About %d%% of the food is a star. Each color is a different power-up.",
+                                BOOSTER_SPAWN_PERCENT),
+                     124, FONT_SMALL, UI_TEXT_SOFT);
+
+    DrawPanel((Rectangle){ 80, 150, 640, 340 });
+
+    const int firstRow = 162;
+    const int rowStep = 64;
+
+    DrawApple(96, firstRow, 56);
+    DrawItemText(firstRow, "Apple", (Color){ 240, 70, 80, 255},
+                 TextFormat("+%d points, and the snake grows by 1", SCORE_PER_FOOD));
+
+    BoosterType types[3] = { BOOSTER_SPEED, BOOSTER_SIZE_REDUCER, BOOSTER_EXTRA_LIFE };
+    for (int i = 0; i < 3; i++) {
+        int rowY = firstRow + (i + 1) * rowStep;
+        DrawStar(96, rowY, 56, BoosterStarColor(types[i]), BoosterStarDark(types[i]));
+        const char *description = "";
+        if (types[i] == BOOSTER_SPEED) {
+            description = TextFormat("Faster for %.0f s: %d apples at once, x%d points", BOOSTER_SPEED_SECONDS,
+                                     SPEED_FOOD_COUNT, SCORE_SPEED_MULTIPLIER);
+        } else if (types[i] == BOOSTER_SIZE_REDUCER) {
+            description = TextFormat("Shrinks the snake by %d segments", BOOSTER_SHRINK_AMOUNT);
+        } else {
+            description = "Survive one more crash (+1 life)";
+        }
+        DrawItemText(rowY, BoosterName(types[i]), BoosterStarColor(types[i]), description);
+    }
+
+    DrawStone(96, firstRow + 4 * rowStep, 56);
+    DrawItemText(firstRow + 4 * rowStep, "Stone", (Color){ 190, 194, 204, 255 },
+                 "An obstacle: hitting it costs a life");
+
+    DrawUiButton(GetItemsButton(), "Back", FONT_MEDIUM, CheckCollisionPointRec(mouse, GetItemsButton()), skin);
+    DrawCenteredText("Enter or Esc to go back", 566, FONT_SMALL, UI_TEXT_DIM);
+}
+
 // [AI-assisted: Claude Code] The game over screen drawn on top of the dimmed
 // map: a panel with YOU WIN or GAME OVER, two boxes for this round's score and
 // the saved total, a line about the next skin to unlock (or a green banner if
@@ -1245,6 +1369,8 @@ static void UpdateDrawFrame(void *arg)
 
     if (game->state == STATE_TITLE) {
         UpdateTitle(game);
+    } else if (game->state == STATE_ITEMS) {
+        UpdateItems(game);
     } else if (game->state == STATE_SKIN) {
         UpdateSkin(game);
     } else if (game->state == STATE_MENU) {
@@ -1260,6 +1386,9 @@ static void UpdateDrawFrame(void *arg)
     switch (game->state) {
     case STATE_TITLE:
         DrawTitle(game);
+        break;
+    case STATE_ITEMS:
+        DrawItemsScreen(game);
         break;
     case STATE_SKIN:
         DrawSkinScreen(game);
