@@ -3,3 +3,4 @@ build/
 *.o
 *.dll
 *.zip
+snake_save.txt
