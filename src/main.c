@@ -2,6 +2,7 @@
 // Checked: built and ran on desktop (gcc) and web (Emscripten); the frame
 // counter keeps increasing, which shows the Game state persists between
 // frames without global variables.
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
@@ -11,18 +12,19 @@
 #include "obstacle.h"
 #include "skin.h"
 #include "save.h"
+#include "audio.h"
+#include "ui.h"
 #include "raylib.h"
 #if defined(PLATFORM_WEB)
 #include <emscripten/emscripten.h>
 #endif
 
-#define SCREEN_WIDTH  800
-#define SCREEN_HEIGHT 600
 #define INPUT_MAX_DIGITS 2   // map size is at most 40, so 2 digits is enough
 #define MOVE_INTERVAL 0.2f   // seconds per snake step (0.2 = 5 cells per second)
 #define HUD_HEIGHT 40        // strip at the top of the window for lives / messages
 #define WIN_SCORE 5000       // reaching this score in one round wins the game
-#define HUD_FONT_SIZE 22     // text size of the top strip
+#define HUD_FONT_SIZE FONT_SMALL   // text size of the top strip
+#define BOARD_MARGIN 6       // free pixels above and below the grid
 
 // [AI-assisted: Claude Code] Which screen the game is showing right now.
 // One enum lets UpdateDrawFrame pick what to update/draw with a single switch.
@@ -77,6 +79,7 @@ typedef struct {
     // round crosses a threshold.
     int totalScore;
     int newUnlocks;
+    GameAudio audio;       // sound effects (loaded in main, after the window exists)
     // [AI-assisted: Claude Code] Menu input. Two text fields (0 = width,
     // 1 = height), each a tiny char buffer. We keep the typed text as a string
     // and only convert it to a number when the player presses Enter.
@@ -120,6 +123,9 @@ static Game *CreateGame(void)
     game->shouldExit = 0;
     game->totalScore = LoadTotalScore();   // 0 on the very first run
     game->newUnlocks = 0;
+    game->audio.ready = 0;          // sounds are loaded later, after InitWindow
+    game->audio.muted = 0;
+    game->audio.musicReady = 0;
     game->map = NULL;               // no map yet; DestroyGame handles NULL
     game->snake = NULL;             // no snake yet either
     game->showError = 0;
@@ -147,26 +153,33 @@ static void DestroyGame(Game *game)
 // through pointers because a C function can only return one value.
 // The top HUD_HEIGHT pixels are kept free for the HUD, so the grid is centered
 // in the rest of the window.
-// Checked: 12x8 gives cell 66 and offset (4, 56); 40x5 gives cell 20 and
-// offset (0, 270); 5x5 gives cell 112 and offset (120, 40); 40x40 gives cell
-// 14 and offset (120, 40). The grid never overlaps the HUD strip.
+// BOARD_MARGIN keeps a little free space on all four sides of the grid, so its
+// border (drawn 3 px outside the cells) is never cut off by the window edge,
+// even when the map fills the whole width or height.
+// Checked: 12x8 gives cell 65 and offset (10, 60); 40x5 gives cell 19 and
+// offset (20, 272); 5x5 gives cell 109 and offset (127, 47); 40x40 gives cell
+// 13 and offset (140, 60). For all 1296 legal sizes (5 to 40 each way) the
+// grid and its border stay inside the window and below the HUD strip, and the
+// left and right gaps differ by at most 1 px.
 static void GetMapLayout(const Map *map, int *cellSize, int *offsetX, int *offsetY)
 {
-    int usableHeight = SCREEN_HEIGHT - HUD_HEIGHT;
+    int usableWidth = SCREEN_WIDTH - 2 * BOARD_MARGIN;
+    int usableHeight = SCREEN_HEIGHT - HUD_HEIGHT - 2 * BOARD_MARGIN;
 
-    *cellSize = SCREEN_WIDTH / map->width;
+    *cellSize = usableWidth / map->width;
     if (usableHeight / map->height < *cellSize) {
         *cellSize = usableHeight / map->height;
     }
-    *offsetX = (SCREEN_WIDTH - *cellSize * map->width) / 2;
-    *offsetY = HUD_HEIGHT + (usableHeight - *cellSize * map->height) / 2;
+    *offsetX = BOARD_MARGIN + (usableWidth - *cellSize * map->width) / 2;
+    *offsetY = HUD_HEIGHT + BOARD_MARGIN + (usableHeight - *cellSize * map->height) / 2;
 }
 
-// [AI-assisted: Claude Code] Draw the map as a grid of squares, scaled to fit
-// the window and centered. Cell size is an int, so we take the smaller of the
+// [AI-assisted: Claude Code] Draw the map: a two-tone checkerboard floor with a
+// border, then whatever sits on each cell (apple, gem or stone). Scaled to fit
+// the window and centered; cell size is an int, so we take the smaller of the
 // two fits (width-wise and height-wise) to keep the cells square.
-// Checked: maps of different sizes (e.g. 12x8) are drawn as square cells
-// centered in the window.
+// Checked: rendered offscreen and looked at on 5x5, 12x8 and 40x40: the
+// checkerboard floor and the full border are visible, nothing is cut off.
 static void DrawMap(const Map *map)
 {
     int cellSize;
@@ -174,40 +187,44 @@ static void DrawMap(const Map *map)
     int offsetY;
     GetMapLayout(map, &cellSize, &offsetX, &offsetY);
 
+    const Color floorA = { 20, 30, 24, 255 };
+    const Color floorB = { 26, 38, 30, 255 };
+
     for (int y = 0; y < map->height; y++) {
         for (int x = 0; x < map->width; x++) {
+            int px = offsetX + x * cellSize;
+            int py = offsetY + y * cellSize;
+
+            // (x + y) % 2 flips every cell, which gives the checkerboard.
+            Color floor = floorA;
+            if ((x + y) % 2 == 1) {
+                floor = floorB;
+            }
+            DrawRectangle(px, py, cellSize, cellSize, floor);
+
             // cells[y][x]: row first, then column (see map.h)
-            Color color = DARKGRAY;
             if (map->cells[y][x] == CELL_FOOD) {
-                color = RED;
-            }
-            if (map->cells[y][x] == CELL_BOOSTER) {
-                color = YELLOW;
-            }
-            DrawRectangleLines(offsetX + x * cellSize, offsetY + y * cellSize,
-                               cellSize, cellSize, color);
-            // Obstacles are solid gray blocks.
-            if (map->cells[y][x] == CELL_OBSTACLE) {
-                DrawRectangle(offsetX + x * cellSize + 1, offsetY + y * cellSize + 1,
-                              cellSize - 2, cellSize - 2, GRAY);
-            }
-            // Food (red) and booster food (yellow) also get a filled dot in
-            // the middle of their cell.
-            if (map->cells[y][x] == CELL_FOOD || map->cells[y][x] == CELL_BOOSTER) {
-                DrawRectangle(offsetX + x * cellSize + cellSize / 4,
-                              offsetY + y * cellSize + cellSize / 4,
-                              cellSize / 2, cellSize / 2, color);
+                DrawApple(px, py, cellSize);
+            } else if (map->cells[y][x] == CELL_BOOSTER) {
+                DrawBoosterGem(px, py, cellSize);
+            } else if (map->cells[y][x] == CELL_OBSTACLE) {
+                DrawStone(px, py, cellSize);
             }
         }
     }
+
+    Rectangle border = { offsetX - 3, offsetY - 3, map->width * cellSize + 6, map->height * cellSize + 6 };
+    DrawRectangleLinesEx(border, 3, (Color){ 70, 110, 80, 255 });
 }
 
-// [AI-assisted: Claude Code] Draw every snake segment as a filled square.
-// Segment i sits at body[(head + i) % capacity]; i = 0 is the head, drawn in
-// the skin's head color so you can tell which end is which. This is the
-// placeholder look; the sprites will replace the rectangles later.
-// Checked: in play, the snake is drawn in the equipped skin's colors with a
-// different head color, on top of the grid.
+// [AI-assisted: Claude Code] Draw the snake as pixel-art tiles. Segment i sits at
+// body[(head + i) % capacity]; i = 0 is the head, drawn in the skin's head color
+// with two square eyes that look in the direction of travel (found from where
+// the second segment is). Every second body segment is a little darker to give a
+// striped look, and the last segment is smaller so the tail tapers.
+// Checked: screenshots on 5 x 5, 12 x 8 and 40 x 40 maps in three skins: shaded square
+// tiles with a light top and dark bottom, a smaller tail, and square eyes that look
+// left when the snake travels left. Still readable at 13 pixels per cell.
 static void DrawSnake(const Map *map, const Snake *snake, Skin skin)
 {
     int cellSize;
@@ -215,16 +232,42 @@ static void DrawSnake(const Map *map, const Snake *snake, Skin skin)
     int offsetY;
     GetMapLayout(map, &cellSize, &offsetX, &offsetY);
 
-    for (int i = 0; i < snake->length; i++) {
-        int index = (snake->head + i) % snake->capacity;
+    float pad = cellSize / 16.0f;
+    if (pad < 1.0f) {
+        pad = 1.0f;
+    }
+
+    // Draw from the tail to the head so the head ends up on top.
+    for (int i = snake->length - 1; i >= 0; i--) {
+        Point cell = snake->body[(snake->head + i) % snake->capacity];
+        float inset = pad;
+        if (i == snake->length - 1 && snake->length > 1) {
+            inset = pad * 3.0f;                       // tapered tail
+        }
+        Rectangle tile = { offsetX + cell.x * cellSize + inset, offsetY + cell.y * cellSize + inset,
+                           cellSize - 2 * inset, cellSize - 2 * inset };
+
         Color color = skin.body;
         if (i == 0) {
             color = skin.head;
+        } else if (i % 2 == 1) {
+            color = ColorBrightness(skin.body, -0.12f);
         }
-        DrawRectangle(offsetX + snake->body[index].x * cellSize,
-                      offsetY + snake->body[index].y * cellSize,
-                      cellSize, cellSize, color);
+        DrawPixelTile(tile, color);
     }
+
+    // Eyes: the direction is head cell minus the next segment's cell.
+    Point head = snake->body[snake->head];
+    float dirX = 1.0f;
+    float dirY = 0.0f;
+    if (snake->length > 1) {
+        Point next = snake->body[(snake->head + 1) % snake->capacity];
+        dirX = (float)(head.x - next.x);
+        dirY = (float)(head.y - next.y);
+    }
+    DrawSnakeEyes(offsetX + head.x * cellSize + cellSize / 2.0f,
+                  offsetY + head.y * cellSize + cellSize / 2.0f,
+                  dirX, dirY, (float)cellSize);
 }
 
 // [AI-assisted: Claude Code] Put one food on a random empty cell that is not
@@ -396,29 +439,106 @@ static void UpdateMenu(Game *game)
     }
 }
 
-// [AI-assisted: Claude Code] Draw the menu: two lines, with a "_" cursor after
-// the field that is being typed, plus a red error line after a bad size.
-// Checked: the "_" cursor appears after the active field, and the red
-// error message appears after an invalid size.
+// [AI-assisted: Claude Code] The map size screen: a heading, a panel with the
+// two input boxes (the active one glows and has a blinking underscore cursor),
+// and a live preview of the board the typed size would make. The preview keeps
+// the real width : height proportion, and shows a "?" until both numbers are
+// valid. A red banner explains a rejected size.
+// Checked: screenshots of an empty form, 12 x 8, 40 x 40 and a rejected size show the
+// glowing active box, the underscore cursor, the board preview and the banner. In real
+// Chrome, clicking "Play again" opened this screen and typing 10 + Enter moved the
+// cursor to Height with the preview still at "?".
 static void DrawMenu(const Game *game)
 {
-    DrawText("Enter the map size, then press Enter", 100, 120, 28, GREEN);
+    Skin skin = GetSkin(game->skinIndex);
+    float time = (float)GetTime();
 
-    const char *labels[2] = { "Width : ", "Height: " };
+    DrawMenuBackground();
+    DrawShadowTitle("MAP SIZE", 26, FONT_HEADING, skin.head);
+    DrawAccentLine(108, 220, skin.body);
+    DrawCenteredText(TextFormat("Choose a width and a height from %d to %d", MAP_MIN_SIZE, MAP_MAX_SIZE),
+                     128, FONT_SMALL, UI_TEXT_SOFT);
+
+    DrawPanel((Rectangle){ 100, 175, 600, 250 });
+
+    const char *labels[2] = { "Width", "Height" };
     for (int i = 0; i < 2; i++) {
-        const char *cursor = "";
+        float y = 210.0f + i * 90.0f;
+        Rectangle box = { 270, y, 150, 56 };
+
+        DrawText(labels[i], 140, (int)y + 13, FONT_MEDIUM, UI_TEXT_SOFT);
+
         if (game->activeField == i) {
-            cursor = "_";
+            DrawChamferRect((Rectangle){ box.x - 6, box.y - 6, box.width + 12, box.height + 12 },
+                            10, Fade(skin.head, 0.28f));
+            DrawChamferRect(box, 6, skin.head);
+        } else {
+            DrawChamferRect(box, 6, UI_BORDER);
         }
-        DrawText(TextFormat("%s%s%s", labels[i], game->inputText[i], cursor),
-                 100, 200 + i * 60, 32, WHITE);
+        DrawChamferRect((Rectangle){ box.x + 3, box.y + 3, box.width - 6, box.height - 6 }, 4,
+                        (Color){ 10, 16, 13, 255 });
+
+        const char *digits = game->inputText[i];
+        DrawText(digits, (int)box.x + 16, (int)box.y + 13, FONT_MEDIUM, WHITE);
+        if (game->inputLen[i] == 0 && game->activeField != i) {
+            DrawText("5 - 40", (int)box.x + 16, (int)box.y + 18, FONT_SMALL, UI_TEXT_DIM);
+        }
+        // Blinking underscore cursor: it is shown during every second half-second.
+        if (game->activeField == i && ((int)(time * 2.0f)) % 2 == 0) {
+            DrawRectangle((int)box.x + 16 + MeasureText(digits, FONT_MEDIUM) + 4, (int)box.y + 40, 16, 4,
+                          skin.head);
+        }
+    }
+
+    // Live preview of the board, drawn with whole-pixel cells so it stays sharp.
+    int width = atoi(game->inputText[0]);
+    int height = atoi(game->inputText[1]);
+    Rectangle area = { 470, 200, 200, 160 };
+    int valid = 0;
+    if (width >= MAP_MIN_SIZE && width <= MAP_MAX_SIZE && height >= MAP_MIN_SIZE && height <= MAP_MAX_SIZE) {
+        valid = 1;
+    }
+
+    if (valid == 1) {
+        int cell = (int)fminf(area.width / width, area.height / height);
+        if (cell < 1) {
+            cell = 1;
+        }
+        int boardX = (int)area.x + ((int)area.width - cell * width) / 2;
+        int boardY = (int)area.y + ((int)area.height - cell * height) / 2;
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                // Lighter than the real floor, so the little board is easy to see.
+                Color floor = (Color){ 45, 70, 52, 255 };
+                if ((x + y) % 2 == 1) {
+                    floor = (Color){ 58, 90, 66, 255 };
+                }
+                DrawRectangle(boardX + x * cell, boardY + y * cell, cell, cell, floor);
+            }
+        }
+        DrawRectangleLinesEx((Rectangle){ boardX - 4.0f, boardY - 4.0f, cell * width + 8.0f, cell * height + 8.0f },
+                             4, skin.body);
+        const char *caption = TextFormat("%d x %d", width, height);
+        DrawText(caption, (int)area.x + ((int)area.width - MeasureText(caption, FONT_SMALL)) / 2, 374,
+                 FONT_SMALL, UI_TEXT_SOFT);
+    } else {
+        DrawRectangleLinesEx(area, 4, (Color){ 40, 58, 48, 255 });
+        DrawText("?", (int)area.x + ((int)area.width - MeasureText("?", 80)) / 2, (int)area.y + 40, 80,
+                 (Color){ 55, 75, 62, 255 });
+        DrawText("Preview", (int)area.x + ((int)area.width - MeasureText("Preview", FONT_SMALL)) / 2, 374,
+                 FONT_SMALL, UI_TEXT_DIM);
     }
 
     if (game->showError == 1) {
-        DrawText(TextFormat("Size must be %d to %d", MAP_MIN_SIZE, MAP_MAX_SIZE),
-                 100, 360, 28, RED);
+        Rectangle banner = { 200, 445, 400, 46 };
+        DrawChamferRect(banner, 6, (Color){ 200, 70, 70, 255 });
+        DrawChamferRect((Rectangle){ banner.x + 3, banner.y + 3, banner.width - 6, banner.height - 6 }, 4,
+                        (Color){ 44, 14, 18, 255 });
+        DrawCenteredText(TextFormat("Size must be %d to %d", MAP_MIN_SIZE, MAP_MAX_SIZE), 453, FONT_MEDIUM,
+                         (Color){ 240, 110, 110, 255 });
     }
-    DrawText("Esc: back to the main screen", 100, 520, 22, GRAY);
+
+    DrawCenteredText("Enter: next / start      Backspace: delete      Esc: back", 545, FONT_SMALL, UI_TEXT_DIM);
 }
 
 // [AI-assisted: Claude Code] The round is over (death or win): switch to the game
@@ -446,6 +566,7 @@ static int CheckWin(Game *game)
 {
     if (game->score >= WIN_SCORE) {
         game->won = 1;
+        PlayEffect(&game->audio, SOUND_WIN);
         EndRound(game);
         return 1;
     }
@@ -459,6 +580,7 @@ static int CheckWin(Game *game)
 // for a key; with one life left a crash shows GAME OVER.
 static void HandleCrash(Game *game)
 {
+    PlayEffect(&game->audio, SOUND_CRASH);
     if (game->boosters.lives > 1) {
         game->boosters.lives--;
         game->waitingForInput = 1;
@@ -563,6 +685,9 @@ static void UpdatePlaying(Game *game)
         }
         if (target == CELL_BOOSTER) {
             ApplyBooster(&game->boosters, snake, RollBoosterType());
+            PlayEffect(&game->audio, SOUND_BOOSTER);
+        } else {
+            PlayEffect(&game->audio, SOUND_EAT);
         }
         // Refill after applying the booster: starting Speed tops the map up to
         // 3 foods right away. If nothing could be placed, the map is full.
@@ -574,48 +699,100 @@ static void UpdatePlaying(Game *game)
     }
 }
 
-// [AI-assisted: Claude Code] On the game over screen, Enter goes to the size
-// menu so the player can type a new size and play again; Esc goes back to the
-// main screen (where Exit lives).
-// Checked: in play, Enter on the game over screen starts a new round with the
-// score back at 0, and Esc returns to the main screen.
+// ---- Game over screen ----
+
+// [AI-assisted: Claude Code] The two buttons on the game over screen, side by
+// side: 0 = Play again, 1 = Main screen. Used for drawing and for mouse clicks.
+// Checked: the two buttons are side by side without overlapping, the pair is
+// centered, and both sit inside the panel below the progress bar.
+static Rectangle GetGameOverButton(int i)
+{
+    return (Rectangle){ 150.0f + i * 260.0f, 410.0f, 240.0f, 54.0f };
+}
+
+// [AI-assisted: Claude Code] On the game over screen, Enter (or clicking
+// "Play again") goes to the size menu so the player can type a new size and
+// play again; Esc (or clicking "Main screen") goes back to the main screen,
+// where Exit lives.
+// Checked: in real Chrome, clicking "Play again" with the mouse opened the map
+// size screen. The Enter key, the Esc key and the "Main screen" click use the same
+// code, but this run did not exercise them.
 static void UpdateGameOver(Game *game)
 {
-    if (IsKeyPressed(KEY_ENTER) == 1) {
+    int again = IsKeyPressed(KEY_ENTER);
+    int back = IsKeyPressed(KEY_ESCAPE);
+
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) == 1) {
+        Vector2 mouse = GetMousePosition();
+        if (CheckCollisionPointRec(mouse, GetGameOverButton(0)) == 1) {
+            again = 1;
+        }
+        if (CheckCollisionPointRec(mouse, GetGameOverButton(1)) == 1) {
+            back = 1;
+        }
+    }
+
+    if (again == 1) {
+        PlayEffect(&game->audio, SOUND_CLICK);
         game->state = STATE_MENU;
         ResetInput(game);
-    }
-    if (IsKeyPressed(KEY_ESCAPE) == 1) {
+    } else if (back == 1) {
+        PlayEffect(&game->audio, SOUND_CLICK);
         game->state = STATE_TITLE;
     }
 }
 
-// [AI-assisted: Claude Code] The strip at the top: lives, Speed Booster time
-// left, a short "Got: ..." message after a booster, or the start prompt.
-// Checked: with font size 22, the measured text widths leave at least 30 px
-// between lives, speed timer, message and score, even for a 5-digit score.
-// The new "Score: N / 5000" text has not been looked at in the running game.
+// [AI-assisted: Claude Code] The strip at the top. Left to right: lives as pixel
+// hearts, the Speed Booster time left (with a small bar), then either the start
+// prompt or a "Got: ..." message with a gem icon, and the score on the right.
+// A thin bar along the bottom edge fills up as the score approaches WIN_SCORE.
+// Checked: screenshots with speed + message, the start prompt, 3 lives and 8 lives. The
+// measured gaps are 18 px (lives to speed), 17 px (speed to gem) and 82 px (message
+// to the largest possible score, 5299).
 static void DrawHud(const Game *game)
 {
-    // Font 22 and these x positions were chosen by measuring the text widths,
-    // so the speed timer, the message and the score never overlap.
-    DrawText(TextFormat("Lives: %d", game->boosters.lives), 20, 9, HUD_FONT_SIZE, WHITE);
+    Skin skin = GetSkin(game->skinIndex);
 
+    DrawRectangle(0, 0, SCREEN_WIDTH, HUD_HEIGHT, (Color){ 8, 12, 10, 255 });
+
+    // Goal bar: a dark track with the skin-colored fill on top of it.
+    float fraction = (float)game->score / (float)WIN_SCORE;
+    if (fraction > 1.0f) {
+        fraction = 1.0f;
+    }
+    DrawRectangle(0, HUD_HEIGHT - 4, SCREEN_WIDTH, 4, (Color){ 30, 42, 34, 255 });
+    DrawRectangle(0, HUD_HEIGHT - 4, (int)(SCREEN_WIDTH * fraction), 4, skin.head);
+
+    // Lives: up to 4 hearts, otherwise one heart and a number (so a long row of
+    // hearts can never run into the Speed Booster text next to it).
+    int lives = game->boosters.lives;
+    if (lives <= 4) {
+        for (int i = 0; i < lives; i++) {
+            DrawHeart(12.0f + i * 28.0f, 10.0f, 3.0f);
+        }
+    } else {
+        DrawHeart(12.0f, 10.0f, 3.0f);
+        DrawText(TextFormat("x %d", lives), 40, 9, HUD_FONT_SIZE, WHITE);
+    }
+
+    // Speed Booster: the time left and a bar that shrinks under the text.
     if (game->boosters.speedTimeLeft > 0.0f) {
-        DrawText(TextFormat("SPEED %.1fs", game->boosters.speedTimeLeft),
-                 130, 9, HUD_FONT_SIZE, ORANGE);
+        const char *speedText = TextFormat("SPEED %.1fs", game->boosters.speedTimeLeft);
+        int speedWidth = MeasureText(speedText, HUD_FONT_SIZE);
+        DrawText(speedText, 135, 6, HUD_FONT_SIZE, ORANGE);
+        DrawRectangle(135, 28, (int)(speedWidth * game->boosters.speedTimeLeft / BOOSTER_SPEED_SECONDS), 4,
+                      ORANGE);
     }
 
     // Score is right-aligned: measure the text to find where it must start.
     const char *scoreText = TextFormat("Score: %d / %d", game->score, WIN_SCORE);
-    DrawText(scoreText, SCREEN_WIDTH - MeasureText(scoreText, HUD_FONT_SIZE) - 20,
-             9, HUD_FONT_SIZE, WHITE);
+    DrawText(scoreText, SCREEN_WIDTH - MeasureText(scoreText, HUD_FONT_SIZE) - 16, 9, HUD_FONT_SIZE, WHITE);
 
     if (game->waitingForInput == 1) {
         DrawText("Press WASD to move", 290, 9, HUD_FONT_SIZE, WHITE);
     } else if (game->boosters.messageTimeLeft > 0.0f) {
-        DrawText(TextFormat("Got: %s", BoosterName(game->boosters.lastType)),
-                 290, 9, HUD_FONT_SIZE, YELLOW);
+        DrawBoosterGem(266, 6, 24);
+        DrawText(TextFormat("Got: %s", BoosterName(game->boosters.lastType)), 296, 9, HUD_FONT_SIZE, YELLOW);
     }
 }
 
@@ -657,6 +834,7 @@ static Rectangle GetTitleButton(int i)
 // the skin screen on the equipped skin; Exit sets the exit flag.
 static void ActivateTitleItem(Game *game, int item)
 {
+    PlayEffect(&game->audio, SOUND_CLICK);
     if (item == 0) {
         game->state = STATE_MENU;
         ResetInput(game);
@@ -704,58 +882,119 @@ static void UpdateTitle(Game *game)
     }
 }
 
-// [AI-assisted: Claude Code] Draw a centered text line; MeasureText tells us how
-// wide it will be, so x = (screen width - text width) / 2.
-// Checked: in play, the title, button labels and messages are centered.
-static void DrawCenteredText(const char *text, int y, int fontSize, Color color)
+// [AI-assisted: Claude Code] A snake that crawls across the main screen from
+// left to right, wraps around, and waves up and down. Every segment sits at
+// x = (head position) - i * spacing and uses the same wave function of x, so
+// the body follows the head's path. Its position comes from GetTime(), so it
+// needs no stored state.
+// Checked: screenshots two seconds apart show the snake in two places, waving, with
+// shaded tiles and square eyes, in the classic green and pink skins; it passes behind
+// the buttons without covering a label.
+static void DrawTitleSnake(Skin skin)
 {
-    DrawText(text, (SCREEN_WIDTH - MeasureText(text, fontSize)) / 2, y, fontSize, color);
+    const int segments = 14;
+    const float spacing = 22.0f;
+    const float baseSize = 30.0f;
+    const float baseY = 462.0f;
+
+    float travel = SCREEN_WIDTH + segments * spacing + 40.0f;     // one lap, including off-screen parts
+    float headX = fmodf((float)GetTime() * 120.0f, travel);
+
+    // Tail first, so the head is drawn on top.
+    for (int i = segments - 1; i >= 0; i--) {
+        float x = headX - i * spacing;
+        if (x < -baseSize || x > SCREEN_WIDTH + baseSize) {
+            continue;
+        }
+        float size = baseSize * (1.0f - 0.45f * i / segments);    // thinner towards the tail
+        float y = baseY + sinf(x * 0.03f) * 16.0f;
+
+        Color color = skin.body;
+        if (i == 0) {
+            color = skin.head;
+        } else if (i % 2 == 1) {
+            color = ColorBrightness(skin.body, -0.12f);
+        }
+        DrawPixelTile((Rectangle){ x - size / 2.0f, y - size / 2.0f, size, size }, color);
+
+        if (i == 0) {
+            // Look along the wave: the slope of y gives the direction of travel.
+            float slope = cosf(x * 0.03f) * 16.0f * 0.03f;
+            DrawSnakeEyes(x, y, 1.0f, slope, size);
+        }
+    }
 }
 
-// [AI-assisted: Claude Code] The main screen: big title in the chosen skin's
-// color, three buttons (the highlighted one is filled), and a key hint.
-// Checked: in play, the title takes the equipped skin's color and the
-// highlighted button is the filled one.
+// [AI-assisted: Claude Code] The main screen. From back to front: checkerboard
+// background, an apple and a gem floating up and down, the title with a drop
+// shadow, a tagline and the player's progress, the crawling snake, and the
+// buttons (the highlighted one has a pixel arrow on each side that moves in and
+// out), then the key hints. All colors come from the equipped skin.
+// Checked: screenshots with each button highlighted in two skins and the same screen in
+// real Chrome (2 buttons, no Exit): pixel apple and gem, shadowed title, arrows and
+// buttons all sharp and nothing overlaps. The motion is seen only while the game runs.
 static void DrawTitle(const Game *game)
 {
     Skin skin = GetSkin(game->skinIndex);
-    DrawCenteredText("SNAKE", 100, 110, skin.head);
+    float time = (float)GetTime();
+
+    DrawMenuBackground();
+
+    // Decorations next to the title; each one bobs with a different phase.
+    DrawApple(80, (int)(95 + sinf(time * 2.0f) * 8.0f), 80);
+    DrawBoosterGem(640, (int)(100 + sinf(time * 2.0f + 1.5f) * 8.0f), 80);
+
+    DrawShadowTitle("SNAKE", 70, FONT_TITLE, skin.head);
+    DrawAccentLine(198, 260, skin.body);
+    DrawCenteredText("Eat. Grow. Don't crash.", 214, FONT_SMALL, UI_TEXT_SOFT);
+    DrawCenteredText(TextFormat("Total score %d     Skins unlocked %d / %d",
+                                game->totalScore, CountUnlockedSkins(game->totalScore), GetSkinCount()),
+                     242, FONT_SMALL, UI_TEXT_DIM);
+
+    // The snake is drawn BEFORE the buttons, so it crawls behind them and never
+    // covers a label.
+    DrawTitleSnake(skin);
 
     const char *labels[3] = { "Start", "Skin", "Exit" };
     for (int i = 0; i < GetTitleItemCount(); i++) {
         Rectangle button = GetTitleButton(i);
+        DrawUiButton(button, labels[i], FONT_MEDIUM, game->titleSelected == i, skin);
+
         if (game->titleSelected == i) {
-            DrawRectangleRec(button, skin.body);
-            DrawRectangleLinesEx(button, 3, skin.head);
-            DrawCenteredText(labels[i], (int)button.y + 14, 32, BLACK);
-        } else {
-            DrawRectangleLinesEx(button, 2, DARKGRAY);
-            DrawCenteredText(labels[i], (int)button.y + 14, 32, WHITE);
+            // Arrows on both sides that move in and out (whole pixels: 4 px steps).
+            float bob = (float)((int)(time * 4.0f) % 2) * 4.0f;
+            float arrowY = button.y + button.height / 2.0f - 14.0f;
+            DrawArrow(button.x - 40 + bob, arrowY, 4.0f, 1, skin.head);
+            DrawArrow(button.x + button.width + 24 - bob, arrowY, 4.0f, 0, skin.head);
         }
     }
 
-    DrawCenteredText("W / S or arrows + Enter, or click", 540, 22, GRAY);
+    DrawCenteredText("W / S or arrows + Enter, or click", 530, FONT_SMALL, UI_TEXT_DIM);
+    if (game->audio.muted == 1) {
+        DrawCenteredText("M: sound is OFF", 560, FONT_SMALL, UI_TEXT_DIM);
+    } else {
+        DrawCenteredText("M: sound is ON", 560, FONT_SMALL, UI_TEXT_DIM);
+    }
 }
 
 // ---- Skin screen ----
 
-#define SKIN_ARROW_SIZE 60
+#define SKIN_PREVIEW_SEGMENTS 6    // length of the little snake on the skin screen
+#define SKIN_PREVIEW_CELL     44   // size of one preview segment in pixels
 
 // [AI-assisted: Claude Code] Rectangles for the "<" arrow, the ">" arrow and the
 // Back button. which: 0 = left arrow, 1 = right arrow, 2 = Back.
-// Checked: the left arrow is left of the preview snake, the right arrow is
-// right of it, and Back is inside the window.
+// Checked: both arrows are outside the panel and the preview snake, Back is
+// centered below the panel and above the hint line.
 static Rectangle GetSkinButton(int which)
 {
-    Rectangle button;
     if (which == 0) {
-        button = (Rectangle){ 150, 250, SKIN_ARROW_SIZE, SKIN_ARROW_SIZE };
-    } else if (which == 1) {
-        button = (Rectangle){ 590, 250, SKIN_ARROW_SIZE, SKIN_ARROW_SIZE };
-    } else {
-        button = (Rectangle){ (SCREEN_WIDTH - 200) / 2, 470, 200, 50 };
+        return (Rectangle){ 70.0f, 282.0f, 64.0f, 64.0f };
     }
-    return button;
+    if (which == 1) {
+        return (Rectangle){ 666.0f, 282.0f, 64.0f, 64.0f };
+    }
+    return (Rectangle){ (SCREEN_WIDTH - 200) / 2.0f, 482.0f, 200.0f, 50.0f };
 }
 
 // [AI-assisted: Claude Code] Move the skin screen to the previous/next skin
@@ -766,6 +1005,7 @@ static void StepSkin(Game *game, int step)
 {
     int count = GetSkinCount();
     game->skinPreview = (game->skinPreview + step + count) % count;
+    PlayEffect(&game->audio, SOUND_CLICK);
 }
 
 // [AI-assisted: Claude Code] Leave the skin screen. If the skin on display is
@@ -814,62 +1054,171 @@ static void UpdateSkin(Game *game)
     }
 }
 
-// [AI-assisted: Claude Code] The skin screen: the skin name, a small 4-segment
-// snake facing right in the chosen colors, the two arrows and a Back button.
-// Checked: in play, locked skins show a gray preview with the score needed,
-// the equipped skin shows "Equipped", and the total score is shown on top.
+// [AI-assisted: Claude Code] The skin screen: a heading, a total score line, a
+// panel with the skin's name, one square marker per skin (the shown one is
+// bigger and framed, locked ones are dim), a little pixel snake wiggling in that
+// skin's colors (gray and still when locked), and a status line. A locked skin
+// shows a progress bar towards its unlock score. The arrows and Back are buttons
+// that light up when the mouse is over them.
+// Checked: screenshots of an equipped, an unlocked and a locked skin and the last skin
+// show square markers, the shaded preview snake and the segmented progress bar. In real
+// Chrome, hovering the right arrow lit it up and clicking it showed the next skin.
 static void DrawSkinScreen(const Game *game)
 {
+    Skin equipped = GetSkin(game->skinIndex);
     Skin skin = GetSkin(game->skinPreview);
     int unlocked = IsSkinUnlocked(game->skinPreview, game->totalScore);
+    float time = (float)GetTime();
+    Vector2 mouse = GetMousePosition();
 
-    DrawCenteredText("Choose your skin", 50, 44, WHITE);
-    DrawCenteredText(TextFormat("Total score: %d", game->totalScore), 105, 24, YELLOW);
+    DrawMenuBackground();
+    DrawShadowTitle("SKINS", 26, FONT_HEADING, equipped.head);
+    DrawAccentLine(108, 200, equipped.body);
+    DrawCenteredText(TextFormat("Total score  %d", game->totalScore), 124, FONT_MEDIUM, UI_GOLD);
 
-    // A locked skin shows its name in gray and a dark preview.
+    DrawPanel((Rectangle){ 150, 170, 500, 270 });
+
+    // A locked skin shows its name in gray.
     Color nameColor = skin.head;
     if (unlocked == 0) {
         nameColor = GRAY;
     }
-    DrawCenteredText(skin.name, 160, 36, nameColor);
-    DrawCenteredText(TextFormat("%d / %d", game->skinPreview + 1, GetSkinCount()),
-                     205, 22, GRAY);
+    DrawCenteredText(skin.name, 184, FONT_LARGE, nameColor);
 
-    // Preview: the head is on the right because the snake starts facing right.
-    int cell = 60;
-    int startX = (SCREEN_WIDTH - 4 * cell) / 2;
-    for (int i = 0; i < 4; i++) {
+    // One square marker per skin, in a row; the marker of the shown skin is
+    // bigger with a white frame, and locked skins are dim.
+    int count = GetSkinCount();
+    for (int i = 0; i < count; i++) {
+        int centerX = (int)(SCREEN_WIDTH / 2.0f + (i - (count - 1) / 2.0f) * 28.0f);
+        Color markerColor = (Color){ 60, 70, 62, 255 };
+        if (IsSkinUnlocked(i, game->totalScore) == 1) {
+            markerColor = GetSkin(i).body;
+        }
+        if (i == game->skinPreview) {
+            DrawRectangle(centerX - 8, 238, 16, 16, markerColor);
+            DrawRectangleLinesEx((Rectangle){ centerX - 12.0f, 234.0f, 24.0f, 24.0f }, 2, WHITE);
+        } else {
+            DrawRectangle(centerX - 4, 242, 8, 8, markerColor);
+        }
+    }
+
+    // Preview snake: the tail on the left, the head on the right (facing right).
+    // An unlocked snake wiggles in whole-pixel steps; a locked one is dark gray
+    // and still.
+    float startX = (SCREEN_WIDTH - SKIN_PREVIEW_SEGMENTS * SKIN_PREVIEW_CELL) / 2.0f;
+    for (int i = 0; i < SKIN_PREVIEW_SEGMENTS; i++) {
+        float centerX = startX + i * SKIN_PREVIEW_CELL + SKIN_PREVIEW_CELL / 2.0f;
+        float centerY = 312.0f;
+        if (unlocked == 1) {
+            centerY += (float)((int)(sinf(time * 3.0f + i * 0.7f) * 2.0f)) * 4.0f;
+        }
+        float size = SKIN_PREVIEW_CELL * 0.86f;
+        if (i == 0) {
+            size = SKIN_PREVIEW_CELL * 0.62f;               // tapered tail
+        }
+
         Color color = skin.body;
-        if (i == 3) {
+        if (i == SKIN_PREVIEW_SEGMENTS - 1) {
             color = skin.head;
+        } else if (i % 2 == 1) {
+            color = ColorBrightness(skin.body, -0.12f);
         }
         if (unlocked == 0) {
-            color = DARKGRAY;
+            color = (Color){ 55, 58, 62, 255 };
+            if (i == SKIN_PREVIEW_SEGMENTS - 1) {
+                color = (Color){ 75, 78, 84, 255 };
+            }
         }
-        DrawRectangle(startX + i * cell, 250, cell - 4, cell, color);
+        DrawPixelTile((Rectangle){ centerX - size / 2.0f, centerY - size / 2.0f, size, size }, color);
+        if (i == SKIN_PREVIEW_SEGMENTS - 1 && unlocked == 1) {
+            DrawSnakeEyes(centerX, centerY, 1.0f, 0.0f, size);
+        }
     }
 
-    // Status line under the preview.
+    // Status line inside the panel.
     if (unlocked == 0) {
-        DrawCenteredText(TextFormat("LOCKED - reach a total score of %d",
-                                    GetSkinUnlockScore(game->skinPreview)),
-                         335, 24, RED);
+        int need = GetSkinUnlockScore(game->skinPreview);
+        DrawCenteredText(TextFormat("LOCKED - needs %d total score", need), 362, FONT_SMALL,
+                         (Color){ 240, 110, 110, 255 });
+        DrawProgressBar((Rectangle){ 250, 392, 300, 18 }, (float)game->totalScore / (float)need, skin.head);
+        DrawCenteredText(TextFormat("%d / %d", game->totalScore, need), 414, FONT_SMALL, UI_TEXT_DIM);
     } else if (game->skinPreview == game->skinIndex) {
-        DrawCenteredText("Equipped", 335, 24, GREEN);
+        DrawCenteredText("EQUIPPED", 366, FONT_MEDIUM, GREEN);
     } else {
-        DrawCenteredText("Press Enter to equip", 335, 24, WHITE);
+        DrawCenteredText("Press Enter to equip", 366, FONT_MEDIUM, WHITE);
     }
 
-    for (int which = 0; which < 3; which++) {
-        Rectangle button = GetSkinButton(which);
-        DrawRectangleLinesEx(button, 2, WHITE);
-    }
-    // Arrow glyphs sit inside their buttons (+20 px nudges them to the middle).
-    DrawText("<", (int)GetSkinButton(0).x + 20, 258, 44, WHITE);
-    DrawText(">", (int)GetSkinButton(1).x + 20, 258, 44, WHITE);
-    DrawCenteredText("Back", 482, 30, WHITE);
+    // Arrows and Back: a button lights up while the mouse is over it.
+    DrawUiButton(GetSkinButton(0), "<", FONT_LARGE, CheckCollisionPointRec(mouse, GetSkinButton(0)), equipped);
+    DrawUiButton(GetSkinButton(1), ">", FONT_LARGE, CheckCollisionPointRec(mouse, GetSkinButton(1)), equipped);
+    DrawUiButton(GetSkinButton(2), "Back", FONT_MEDIUM, CheckCollisionPointRec(mouse, GetSkinButton(2)), equipped);
 
-    DrawCenteredText("A / D or arrows to change, Enter or Esc to go back", 550, 20, GRAY);
+    DrawCenteredText("A / D or arrows to change  -  Enter or Esc to go back", 556, FONT_SMALL, UI_TEXT_DIM);
+}
+
+// [AI-assisted: Claude Code] The game over screen drawn on top of the dimmed
+// map: a panel with YOU WIN or GAME OVER, two boxes for this round's score and
+// the saved total, a line about the next skin to unlock (or a green banner if
+// one was just unlocked) with a progress bar, and the two buttons.
+// Checked: screenshots of a loss, a win with every skin unlocked and a new unlock show
+// the panel, both boxes, the segmented bar and the buttons without the map showing
+// through. In real Chrome the panel appeared after a crash.
+static void DrawGameOverMessage(const Game *game)
+{
+    Skin skin = GetSkin(game->skinIndex);
+    Vector2 mouse = GetMousePosition();
+
+    DrawRectangle(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT, Fade(BLACK, 0.62f));
+    DrawPanel((Rectangle){ 130, 95, 540, 405 });
+
+    if (game->won == 1) {
+        DrawShadowTitle("YOU WIN!", 108, FONT_HEADING, GREEN);
+        DrawAccentLine(190, 180, GREEN);
+    } else {
+        DrawShadowTitle("GAME OVER", 108, FONT_HEADING, (Color){ 235, 60, 80, 255 });
+        DrawAccentLine(190, 180, (Color){ 235, 60, 80, 255 });
+    }
+
+    // Two stat boxes: this round, and the saved total.
+    const char *captions[2] = { "SCORE", "TOTAL" };
+    int values[2] = { game->score, game->totalScore };
+    for (int i = 0; i < 2; i++) {
+        Rectangle box = { 160.0f + i * 250.0f, 212.0f, 230.0f, 86.0f };
+        DrawChamferRect(box, 6, Fade(WHITE, 0.07f));
+        DrawText(captions[i], (int)box.x + ((int)box.width - MeasureText(captions[i], FONT_SMALL)) / 2,
+                 (int)box.y + 10, FONT_SMALL, UI_TEXT_DIM);
+        const char *number = TextFormat("%d", values[i]);
+        DrawText(number, (int)box.x + ((int)box.width - MeasureText(number, FONT_LARGE)) / 2,
+                 (int)box.y + 34, FONT_LARGE, UI_GOLD);
+    }
+
+    // Skin progress: a banner when something was just unlocked, then how far it
+    // is to the next locked skin (or a note that everything is unlocked).
+    if (game->newUnlocks > 0) {
+        Skin fresh = GetSkin(CountUnlockedSkins(game->totalScore) - 1);
+        DrawCenteredText(TextFormat("NEW SKIN UNLOCKED: %s", fresh.name), 312, FONT_SMALL, GREEN);
+    }
+    int next = -1;
+    for (int i = 0; i < GetSkinCount() && next < 0; i++) {
+        if (IsSkinUnlocked(i, game->totalScore) == 0) {
+            next = i;
+        }
+    }
+    if (next >= 0) {
+        int need = GetSkinUnlockScore(next);
+        DrawCenteredText(TextFormat("Next skin: %s at %d", GetSkin(next).name, need), 344, FONT_SMALL,
+                         UI_TEXT_SOFT);
+        DrawProgressBar((Rectangle){ 200, 372, 400, 18 }, (float)game->totalScore / (float)need, skin.head);
+    } else {
+        DrawCenteredText("All skins unlocked!", 346, FONT_SMALL, UI_GOLD);
+    }
+
+    // The first button is highlighted unless the mouse is over the second one.
+    int overSecond = CheckCollisionPointRec(mouse, GetGameOverButton(1));
+    DrawUiButton(GetGameOverButton(0), "Play again", FONT_MEDIUM, overSecond == 0, skin);
+    DrawUiButton(GetGameOverButton(1), "Main screen", FONT_MEDIUM, overSecond, skin);
+
+    DrawCenteredText("Enter: play again      Esc: main screen", 518, FONT_SMALL, UI_TEXT_DIM);
 }
 
 // Runs once per frame: read input -> update -> draw.
@@ -881,6 +1230,18 @@ static void UpdateDrawFrame(void *arg)
 {
     Game *game = (Game *)arg;
     game->frameCount++;
+
+    // M switches all sound on or off, on any screen.
+    if (IsKeyPressed(KEY_M) == 1) {
+        ToggleMute(&game->audio);
+    }
+
+    // Keep the music going. It plays a quarter faster while Speed Booster is on.
+    float musicTempo = 1.0f;
+    if (game->state == STATE_PLAYING && game->boosters.speedTimeLeft > 0.0f) {
+        musicTempo = 1.25f;
+    }
+    UpdateMusic(&game->audio, musicTempo);
 
     if (game->state == STATE_TITLE) {
         UpdateTitle(game);
@@ -915,21 +1276,7 @@ static void UpdateDrawFrame(void *arg)
         DrawMap(game->map);       // keep the final position visible
         DrawSnake(game->map, game->snake, GetSkin(game->skinIndex));
         DrawHud(game);
-        // Dark band across the middle so the message is easy to read.
-        DrawRectangle(0, SCREEN_HEIGHT / 2 - 60, SCREEN_WIDTH, 205, Fade(BLACK, 0.75f));
-        if (game->won == 1) {
-            DrawText("YOU WIN!", 280, SCREEN_HEIGHT / 2 - 40, 60, GREEN);
-        } else {
-            DrawText("GAME OVER", 250, SCREEN_HEIGHT / 2 - 40, 60, RED);
-        }
-        DrawCenteredText(TextFormat("Score: %d      Total: %d", game->score, game->totalScore),
-                         SCREEN_HEIGHT / 2 + 30, 28, YELLOW);
-        if (game->newUnlocks > 0) {
-            DrawCenteredText("New skin unlocked! Check the Skin screen.",
-                             SCREEN_HEIGHT / 2 + 70, 22, GREEN);
-        }
-        DrawCenteredText("Enter: play again     Esc: main screen",
-                         SCREEN_HEIGHT / 2 + 105, 24, WHITE);
+        DrawGameOverMessage(game);
         break;
     }
     EndDrawing();
@@ -946,6 +1293,7 @@ int main(void)
     srand((unsigned int)time(NULL));   // seed once so food positions differ per run
     InitWindow(SCREEN_WIDTH, SCREEN_HEIGHT, "Snake");
     SetExitKey(KEY_NULL);   // raylib closes the window on Esc by default; Esc now means "back"
+    InitGameAudio(&game->audio);   // needs the window to exist first
 
 #if defined(PLATFORM_WEB)
     // The browser controls the loop; pass the game pointer as the argument.
@@ -958,6 +1306,7 @@ int main(void)
     }
 #endif
 
+    CloseGameAudio(&game->audio);
     CloseWindow();
     DestroyGame(game);
     return 0;
