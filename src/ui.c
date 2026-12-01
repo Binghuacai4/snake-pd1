@@ -141,9 +141,13 @@ void DrawProgressBar(Rectangle rect, float fraction, Color fill)
 // is the width in pixels and `rowCount` the height. The picture is `width`
 // screen pixels wide; each pixel is a square with edges on whole screen pixels,
 // so the picture is scaled the "nearest neighbor" way and stays sharp.
-static Color PixelColor(char code)
+// 'm' and 'd' are the "tint" letters: they take the main and dark colors given
+// by the caller, so one picture (the star) can be drawn in any color.
+static Color PixelColor(char code, Color main, Color dark)
 {
     switch (code) {
+    case 'm': return main;
+    case 'd': return dark;
     case 'r': return (Color){ 225, 45, 55, 255 };       // red
     case 'R': return (Color){ 150, 25, 45, 255 };       // dark red
     case 'p': return (Color){ 255, 170, 170, 255 };     // pink highlight
@@ -159,7 +163,8 @@ static Color PixelColor(char code)
     }
 }
 
-void DrawPixelSprite(const char *const *rows, int cols, int rowCount, float x, float y, float width)
+void DrawPixelSpriteTinted(const char *const *rows, int cols, int rowCount, float x, float y, float width,
+                           Color main, Color dark)
 {
     for (int r = 0; r < rowCount; r++) {
         for (int c = 0; c < cols; c++) {
@@ -171,9 +176,15 @@ void DrawPixelSprite(const char *const *rows, int cols, int rowCount, float x, f
             int right = Snap(x + width * (c + 1) / cols);
             int top = Snap(y + width * r / cols);
             int bottom = Snap(y + width * (r + 1) / cols);
-            DrawRectangle(left, top, right - left, bottom - top, PixelColor(code));
+            DrawRectangle(left, top, right - left, bottom - top, PixelColor(code, main, dark));
         }
     }
+}
+
+// The same, for pictures that do not use the tint letters.
+void DrawPixelSprite(const char *const *rows, int cols, int rowCount, float x, float y, float width)
+{
+    DrawPixelSpriteTinted(rows, cols, rowCount, x, y, width, MAGENTA, MAGENTA);
 }
 
 // One snake segment: a dark outline with cut corners, the body color inside, a
@@ -239,35 +250,36 @@ void DrawApple(int x, int y, int cellSize)
     DrawPixelSprite(rows, 8, 8, x + (cellSize - width) / 2.0f, y + (cellSize - width) / 2.0f, width);
 }
 
-// The booster food: a golden diamond. A white sparkle pixel blinks on and off
-// (GetTime() decides), which is what tells the player it is special.
-void DrawBoosterGem(int x, int y, int cellSize)
+// A star in the color `main` (with `dark` for its shaded side). Each booster
+// has its own star color. A white sparkle pixel blinks on and off (GetTime()
+// decides), which is what tells the player it is something special.
+void DrawStar(int x, int y, int cellSize, Color main, Color dark)
 {
-    const char *rows[8] = {
-        "...yy...",
-        "..yYYy..",
-        ".yYwYYy.",
-        "yYYYYYYy",
-        "yYYYYYYy",
-        ".yYYYYy.",
-        "..yYYy..",
-        "...yy...",
+    const char *bright[8] = {
+        "...mm...",
+        "..mmmm..",
+        "mmmwwmmm",
+        ".mmwwmd.",
+        "..mmmd..",
+        "..mmdd..",
+        ".mmd.dd.",
+        ".m....d.",
     };
-    const char *dim[8] = {
-        "...yy...",
-        "..yYYy..",
-        ".yYYYYy.",
-        "yYYYYYYy",
-        "yYYYYYYy",
-        ".yYYYYy.",
-        "..yYYy..",
-        "...yy...",
+    const char *plain[8] = {
+        "...mm...",
+        "..mmmm..",
+        "mmmmmmmm",
+        ".mmmmmd.",
+        "..mmmd..",
+        "..mmdd..",
+        ".mmd.dd.",
+        ".m....d.",
     };
     float width = cellSize * 0.84f;
     int sparkle = ((int)(GetTime() * 2.5)) % 2;      // switches twice a second
 
-    DrawPixelSprite(sparkle == 0 ? rows : dim, 8, 8, x + (cellSize - width) / 2.0f,
-                    y + (cellSize - width) / 2.0f, width);
+    DrawPixelSpriteTinted(sparkle == 0 ? bright : plain, 8, 8, x + (cellSize - width) / 2.0f,
+                          y + (cellSize - width) / 2.0f, width, main, dark);
 }
 
 // The obstacle: a gray stone with a light top-left and a dark outline.

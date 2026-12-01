@@ -44,10 +44,12 @@ void DrawProgressBar(Rectangle rect, float fraction, Color fill);
 
 // Pixel art pieces.
 void DrawPixelSprite(const char *const *rows, int cols, int rowCount, float x, float y, float width);
+void DrawPixelSpriteTinted(const char *const *rows, int cols, int rowCount, float x, float y, float width,
+                           Color main, Color dark);
 void DrawPixelTile(Rectangle tile, Color color);
 void DrawSnakeEyes(float centerX, float centerY, float dirX, float dirY, float size);
 void DrawApple(int x, int y, int cellSize);
-void DrawBoosterGem(int x, int y, int cellSize);
+void DrawStar(int x, int y, int cellSize, Color main, Color dark);
 void DrawStone(int x, int y, int cellSize);
 void DrawHeart(float x, float y, float pixelSize);
 void DrawArrow(float x, float y, float pixelSize, int pointsRight, Color color);
