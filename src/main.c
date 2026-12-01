@@ -8,6 +8,7 @@
 #include "map.h"
 #include "snake.h"
 #include "booster.h"
+#include "obstacle.h"
 #include "raylib.h"
 #if defined(PLATFORM_WEB)
 #include <emscripten/emscripten.h>
@@ -155,6 +156,11 @@ static void DrawMap(const Map *map)
             }
             DrawRectangleLines(offsetX + x * cellSize, offsetY + y * cellSize,
                                cellSize, cellSize, color);
+            // Obstacles are solid gray blocks.
+            if (map->cells[y][x] == CELL_OBSTACLE) {
+                DrawRectangle(offsetX + x * cellSize + 1, offsetY + y * cellSize + 1,
+                              cellSize - 2, cellSize - 2, GRAY);
+            }
             // Food (red) and booster food (yellow) also get a filled dot in
             // the middle of their cell.
             if (map->cells[y][x] == CELL_FOOD || map->cells[y][x] == CELL_BOOSTER) {
@@ -311,6 +317,8 @@ static void TryStartGame(Game *game)
     game->won = 0;
     ResetBoosters(&game->boosters);          // one life, no effects
     game->score = 0;
+    // Obstacles go in before the first food, so food never lands on one.
+    PlaceObstacles(game->map, game->snake, GetObstacleCount(game->map));
     FillFood(game->map, game->snake, GetTargetFoodCount(&game->boosters));   // first food
 
     game->showError = 0;
@@ -462,6 +470,10 @@ static void UpdatePlaying(Game *game)
 
     // Food ahead means the snake grows: the tail stays, so the length is +1.
     CellType target = game->map->cells[newY][newX];
+    if (target == CELL_OBSTACLE) {
+        HandleCrash(game);       // an obstacle hurts like a wall
+        return;
+    }
     int grow = 0;
     if (target == CELL_FOOD || target == CELL_BOOSTER) {
         grow = 1;
