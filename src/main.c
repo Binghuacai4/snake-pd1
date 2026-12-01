@@ -9,6 +9,8 @@
 #include "snake.h"
 #include "booster.h"
 #include "obstacle.h"
+#include "skin.h"
+#include "save.h"
 #include "raylib.h"
 #if defined(PLATFORM_WEB)
 #include <emscripten/emscripten.h>
@@ -22,9 +24,11 @@
 
 // [AI-assisted: Claude Code] Which screen the game is showing right now.
 // One enum lets UpdateDrawFrame pick what to update/draw with a single switch.
-// Checked: the program starts on the menu and switches to the map screen
-// after a valid size is entered.
+// Checked: in play, the game opens on the main screen and moves through the
+// skin screen, size menu, play and game over screens as expected.
 typedef enum {
+    STATE_TITLE,      // main screen: Start / Skin / Exit
+    STATE_SKIN,       // pick the snake color
     STATE_MENU,       // player enters the map size (step 2)
     STATE_PLAYING,    // the snake is moving
     STATE_GAMEOVER    // win/lose message + restart prompt
@@ -53,6 +57,24 @@ typedef struct {
     int won;               // 1 = the snake filled the whole map (no room for food)
     BoosterState boosters; // lives and booster timers (see booster.h)
     int score;             // points collected in this round
+    // [AI-assisted: Claude Code] Main screen state: which button is highlighted,
+    // which skin is equipped (an index for GetSkin; always an unlocked one),
+    // which skin the skin screen is currently showing (skinPreview, may be
+    // locked), and a flag the main loop checks so Exit can end the program.
+    // Checked: in play, the highlight moves between buttons, the chosen skin
+    // is used for the snake, and Exit closes the program.
+    int titleSelected;
+    int skinIndex;
+    int skinPreview;
+    int shouldExit;
+    // [AI-assisted: Claude Code] Progress that survives between runs: the total
+    // of all finished rounds (loaded from / saved to a file), and how many skins
+    // the round that just ended unlocked (for the game over message).
+    // Checked: in play, the total score is still there after closing and
+    // reopening the game, and the "New skin unlocked" message appears when a
+    // round crosses a threshold.
+    int totalScore;
+    int newUnlocks;
     // [AI-assisted: Claude Code] Menu input. Two text fields (0 = width,
     // 1 = height), each a tiny char buffer. We keep the typed text as a string
     // and only convert it to a number when the player presses Enter.
@@ -89,7 +111,13 @@ static Game *CreateGame(void)
         return NULL;
     }
 
-    game->state = STATE_MENU;
+    game->state = STATE_TITLE;      // the game opens on the main screen
+    game->titleSelected = 0;        // "Start" is highlighted first
+    game->skinIndex = 0;            // classic green
+    game->skinPreview = 0;
+    game->shouldExit = 0;
+    game->totalScore = LoadTotalScore();   // 0 on the very first run
+    game->newUnlocks = 0;
     game->map = NULL;               // no map yet; DestroyGame handles NULL
     game->snake = NULL;             // no snake yet either
     game->showError = 0;
@@ -173,12 +201,12 @@ static void DrawMap(const Map *map)
 }
 
 // [AI-assisted: Claude Code] Draw every snake segment as a filled square.
-// Segment i sits at body[(head + i) % capacity]; i = 0 is the head (lighter
-// green so you can tell which end is which). This is the placeholder look;
-// the sprites will replace the rectangles later.
-// Checked: after entering a map size, the snake is visible in the middle of
-// the map, drawn on top of the grid.
-static void DrawSnake(const Map *map, const Snake *snake)
+// Segment i sits at body[(head + i) % capacity]; i = 0 is the head, drawn in
+// the skin's head color so you can tell which end is which. This is the
+// placeholder look; the sprites will replace the rectangles later.
+// Checked: in play, the snake is drawn in the equipped skin's colors with a
+// different head color, on top of the grid.
+static void DrawSnake(const Map *map, const Snake *snake, Skin skin)
 {
     int cellSize;
     int offsetX;
@@ -187,9 +215,9 @@ static void DrawSnake(const Map *map, const Snake *snake)
 
     for (int i = 0; i < snake->length; i++) {
         int index = (snake->head + i) % snake->capacity;
-        Color color = GREEN;
+        Color color = skin.body;
         if (i == 0) {
-            color = LIME;
+            color = skin.head;
         }
         DrawRectangle(offsetX + snake->body[index].x * cellSize,
                       offsetY + snake->body[index].y * cellSize,
@@ -333,6 +361,12 @@ static void TryStartGame(Game *game)
 // Backspace deletes the last digit, and Enter moves to the next field.
 static void UpdateMenu(Game *game)
 {
+    // Esc goes back to the main screen.
+    if (IsKeyPressed(KEY_ESCAPE) == 1) {
+        game->state = STATE_TITLE;
+        return;
+    }
+
     int field = game->activeField;
 
     // GetCharPressed returns one typed character per call, 0 when none left.
@@ -382,6 +416,22 @@ static void DrawMenu(const Game *game)
         DrawText(TextFormat("Size must be %d to %d", MAP_MIN_SIZE, MAP_MAX_SIZE),
                  100, 360, 28, RED);
     }
+    DrawText("Esc: back to the main screen", 100, 520, 22, GRAY);
+}
+
+// [AI-assisted: Claude Code] The round is over (death or win): switch to the game
+// over screen, add this round's score to the saved total, write it to the file,
+// and remember how many skins that just unlocked.
+// Checked: 80 + 40 gives a total of 120, writes 120 to the file and reports 1
+// new skin; a later round with nothing new reports 0; a 1300-point round that
+// crosses four thresholds reports 4.
+static void EndRound(Game *game)
+{
+    int before = CountUnlockedSkins(game->totalScore);
+    game->totalScore += game->score;
+    SaveTotalScore(game->totalScore);
+    game->newUnlocks = CountUnlockedSkins(game->totalScore) - before;
+    game->state = STATE_GAMEOVER;
 }
 
 // [AI-assisted: Claude Code] The snake hit a wall or itself. With an extra life
@@ -395,7 +445,7 @@ static void HandleCrash(Game *game)
         game->boosters.lives--;
         game->waitingForInput = 1;
     } else {
-        game->state = STATE_GAMEOVER;
+        EndRound(game);
     }
 }
 
@@ -498,20 +548,24 @@ static void UpdatePlaying(Game *game)
         FillFood(game->map, snake, GetTargetFoodCount(&game->boosters));
         if (CountFoodOnMap(game->map) == 0) {
             game->won = 1;                               // no room left: you win
-            game->state = STATE_GAMEOVER;
+            EndRound(game);
         }
     }
 }
 
-// [AI-assisted: Claude Code] On the game over screen, Enter goes back to the
-// menu so the player can type a new size and play again.
-// Checked: in play, Enter on the game over screen returns to the menu, and the
-// new round starts with the score back at 0.
+// [AI-assisted: Claude Code] On the game over screen, Enter goes to the size
+// menu so the player can type a new size and play again; Esc goes back to the
+// main screen (where Exit lives).
+// Checked: in play, Enter on the game over screen starts a new round with the
+// score back at 0, and Esc returns to the main screen.
 static void UpdateGameOver(Game *game)
 {
     if (IsKeyPressed(KEY_ENTER) == 1) {
         game->state = STATE_MENU;
         ResetInput(game);
+    }
+    if (IsKeyPressed(KEY_ESCAPE) == 1) {
+        game->state = STATE_TITLE;
     }
 }
 
@@ -540,6 +594,259 @@ static void DrawHud(const Game *game)
     }
 }
 
+// ---- Main screen (Start / Skin / Exit) ----
+
+#define TITLE_BUTTON_WIDTH  300
+#define TITLE_BUTTON_HEIGHT 60
+
+// [AI-assisted: Claude Code] How many buttons the main screen shows. The web
+// build has no Exit button: a game cannot close a browser tab.
+// Checked: the desktop build reports 3 buttons. The web branch (2 buttons) has
+// not been built yet.
+static int GetTitleItemCount(void)
+{
+#if defined(PLATFORM_WEB)
+    return 2;
+#else
+    return 3;
+#endif
+}
+
+// [AI-assisted: Claude Code] Where button number i sits: centered, stacked
+// downwards. Used for both drawing and mouse hit testing, so they always match.
+// Checked: all three buttons are inside the window, exactly centered, do not
+// overlap each other, and end above the hint text.
+static Rectangle GetTitleButton(int i)
+{
+    Rectangle button;
+    button.x = (SCREEN_WIDTH - TITLE_BUTTON_WIDTH) / 2;
+    button.y = 270 + i * 80;
+    button.width = TITLE_BUTTON_WIDTH;
+    button.height = TITLE_BUTTON_HEIGHT;
+    return button;
+}
+
+// [AI-assisted: Claude Code] Do what a main screen button says:
+// 0 = Start (go to the size menu), 1 = Skin, 2 = Exit (the main loop sees the flag).
+// Checked: Start goes to the size menu and clears the error flag; Skin opens
+// the skin screen on the equipped skin; Exit sets the exit flag.
+static void ActivateTitleItem(Game *game, int item)
+{
+    if (item == 0) {
+        game->state = STATE_MENU;
+        ResetInput(game);
+        game->showError = 0;
+    } else if (item == 1) {
+        game->skinPreview = game->skinIndex;   // open on the skin in use
+        game->state = STATE_SKIN;
+    } else {
+        game->shouldExit = 1;
+    }
+}
+
+// [AI-assisted: Claude Code] Keyboard (W/S or arrows, Enter) and mouse (hover to
+// highlight, click to choose) both work. The mouse only moves the highlight
+// when it actually moves, so it does not fight with the keyboard.
+// Checked: in play, W/S, the arrow keys and Enter work, and so do hovering and
+// clicking with the mouse.
+static void UpdateTitle(Game *game)
+{
+    int count = GetTitleItemCount();
+
+    if (IsKeyPressed(KEY_W) == 1 || IsKeyPressed(KEY_UP) == 1) {
+        game->titleSelected = (game->titleSelected + count - 1) % count;
+    }
+    if (IsKeyPressed(KEY_S) == 1 || IsKeyPressed(KEY_DOWN) == 1) {
+        game->titleSelected = (game->titleSelected + 1) % count;
+    }
+
+    Vector2 mouse = GetMousePosition();
+    Vector2 moved = GetMouseDelta();
+    for (int i = 0; i < count; i++) {
+        if (CheckCollisionPointRec(mouse, GetTitleButton(i)) == 1) {
+            if (moved.x != 0.0f || moved.y != 0.0f) {
+                game->titleSelected = i;
+            }
+            if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) == 1) {
+                ActivateTitleItem(game, i);
+                return;
+            }
+        }
+    }
+
+    if (IsKeyPressed(KEY_ENTER) == 1 || IsKeyPressed(KEY_SPACE) == 1) {
+        ActivateTitleItem(game, game->titleSelected);
+    }
+}
+
+// [AI-assisted: Claude Code] Draw a centered text line; MeasureText tells us how
+// wide it will be, so x = (screen width - text width) / 2.
+// Checked: in play, the title, button labels and messages are centered.
+static void DrawCenteredText(const char *text, int y, int fontSize, Color color)
+{
+    DrawText(text, (SCREEN_WIDTH - MeasureText(text, fontSize)) / 2, y, fontSize, color);
+}
+
+// [AI-assisted: Claude Code] The main screen: big title in the chosen skin's
+// color, three buttons (the highlighted one is filled), and a key hint.
+// Checked: in play, the title takes the equipped skin's color and the
+// highlighted button is the filled one.
+static void DrawTitle(const Game *game)
+{
+    Skin skin = GetSkin(game->skinIndex);
+    DrawCenteredText("SNAKE", 100, 110, skin.head);
+
+    const char *labels[3] = { "Start", "Skin", "Exit" };
+    for (int i = 0; i < GetTitleItemCount(); i++) {
+        Rectangle button = GetTitleButton(i);
+        if (game->titleSelected == i) {
+            DrawRectangleRec(button, skin.body);
+            DrawRectangleLinesEx(button, 3, skin.head);
+            DrawCenteredText(labels[i], (int)button.y + 14, 32, BLACK);
+        } else {
+            DrawRectangleLinesEx(button, 2, DARKGRAY);
+            DrawCenteredText(labels[i], (int)button.y + 14, 32, WHITE);
+        }
+    }
+
+    DrawCenteredText("W / S or arrows + Enter, or click", 540, 22, GRAY);
+}
+
+// ---- Skin screen ----
+
+#define SKIN_ARROW_SIZE 60
+
+// [AI-assisted: Claude Code] Rectangles for the "<" arrow, the ">" arrow and the
+// Back button. which: 0 = left arrow, 1 = right arrow, 2 = Back.
+// Checked: the left arrow is left of the preview snake, the right arrow is
+// right of it, and Back is inside the window.
+static Rectangle GetSkinButton(int which)
+{
+    Rectangle button;
+    if (which == 0) {
+        button = (Rectangle){ 150, 250, SKIN_ARROW_SIZE, SKIN_ARROW_SIZE };
+    } else if (which == 1) {
+        button = (Rectangle){ 590, 250, SKIN_ARROW_SIZE, SKIN_ARROW_SIZE };
+    } else {
+        button = (Rectangle){ (SCREEN_WIDTH - 200) / 2, 470, 200, 50 };
+    }
+    return button;
+}
+
+// [AI-assisted: Claude Code] Move the skin screen to the previous/next skin
+// (step -1 or +1), wrapping around at both ends. Locked skins can be looked at.
+// Checked: stepping back from the first skin lands on the last one, and six
+// steps forward return to where it started.
+static void StepSkin(Game *game, int step)
+{
+    int count = GetSkinCount();
+    game->skinPreview = (game->skinPreview + step + count) % count;
+}
+
+// [AI-assisted: Claude Code] Leave the skin screen. If the skin on display is
+// unlocked it becomes the equipped skin; if it is still locked, the old skin
+// stays equipped.
+// Checked: with a total of 150, leaving on the unlocked Ocean Blue equips it;
+// leaving on the locked Royal Purple keeps Ocean Blue; both go back to the
+// main screen.
+static void LeaveSkinScreen(Game *game)
+{
+    if (IsSkinUnlocked(game->skinPreview, game->totalScore) == 1) {
+        game->skinIndex = game->skinPreview;
+    }
+    game->state = STATE_TITLE;
+}
+
+// [AI-assisted: Claude Code] A/D or Left/Right pick the previous/next skin,
+// Enter or Esc goes back (equipping the shown skin when unlocked). The same
+// three actions work with mouse clicks.
+// Checked: in play, A/D and the arrow keys change the skin, clicking the arrows
+// and Back works, and a locked skin is not equipped when leaving.
+static void UpdateSkin(Game *game)
+{
+    if (IsKeyPressed(KEY_A) == 1 || IsKeyPressed(KEY_LEFT) == 1) {
+        StepSkin(game, -1);
+    }
+    if (IsKeyPressed(KEY_D) == 1 || IsKeyPressed(KEY_RIGHT) == 1) {
+        StepSkin(game, 1);
+    }
+    if (IsKeyPressed(KEY_ENTER) == 1 || IsKeyPressed(KEY_ESCAPE) == 1) {
+        LeaveSkinScreen(game);
+        return;
+    }
+
+    if (IsMouseButtonPressed(MOUSE_BUTTON_LEFT) == 1) {
+        Vector2 mouse = GetMousePosition();
+        if (CheckCollisionPointRec(mouse, GetSkinButton(0)) == 1) {
+            StepSkin(game, -1);
+        }
+        if (CheckCollisionPointRec(mouse, GetSkinButton(1)) == 1) {
+            StepSkin(game, 1);
+        }
+        if (CheckCollisionPointRec(mouse, GetSkinButton(2)) == 1) {
+            LeaveSkinScreen(game);
+        }
+    }
+}
+
+// [AI-assisted: Claude Code] The skin screen: the skin name, a small 4-segment
+// snake facing right in the chosen colors, the two arrows and a Back button.
+// Checked: in play, locked skins show a gray preview with the score needed,
+// the equipped skin shows "Equipped", and the total score is shown on top.
+static void DrawSkinScreen(const Game *game)
+{
+    Skin skin = GetSkin(game->skinPreview);
+    int unlocked = IsSkinUnlocked(game->skinPreview, game->totalScore);
+
+    DrawCenteredText("Choose your skin", 50, 44, WHITE);
+    DrawCenteredText(TextFormat("Total score: %d", game->totalScore), 105, 24, YELLOW);
+
+    // A locked skin shows its name in gray and a dark preview.
+    Color nameColor = skin.head;
+    if (unlocked == 0) {
+        nameColor = GRAY;
+    }
+    DrawCenteredText(skin.name, 160, 36, nameColor);
+    DrawCenteredText(TextFormat("%d / %d", game->skinPreview + 1, GetSkinCount()),
+                     205, 22, GRAY);
+
+    // Preview: the head is on the right because the snake starts facing right.
+    int cell = 60;
+    int startX = (SCREEN_WIDTH - 4 * cell) / 2;
+    for (int i = 0; i < 4; i++) {
+        Color color = skin.body;
+        if (i == 3) {
+            color = skin.head;
+        }
+        if (unlocked == 0) {
+            color = DARKGRAY;
+        }
+        DrawRectangle(startX + i * cell, 250, cell - 4, cell, color);
+    }
+
+    // Status line under the preview.
+    if (unlocked == 0) {
+        DrawCenteredText(TextFormat("LOCKED - reach a total score of %d",
+                                    GetSkinUnlockScore(game->skinPreview)),
+                         335, 24, RED);
+    } else if (game->skinPreview == game->skinIndex) {
+        DrawCenteredText("Equipped", 335, 24, GREEN);
+    } else {
+        DrawCenteredText("Press Enter to equip", 335, 24, WHITE);
+    }
+
+    for (int which = 0; which < 3; which++) {
+        Rectangle button = GetSkinButton(which);
+        DrawRectangleLinesEx(button, 2, WHITE);
+    }
+    // Arrow glyphs sit inside their buttons (+20 px nudges them to the middle).
+    DrawText("<", (int)GetSkinButton(0).x + 20, 258, 44, WHITE);
+    DrawText(">", (int)GetSkinButton(1).x + 20, 258, 44, WHITE);
+    DrawCenteredText("Back", 482, 30, WHITE);
+
+    DrawCenteredText("A / D or arrows to change, Enter or Esc to go back", 550, 20, GRAY);
+}
+
 // Runs once per frame: read input -> update -> draw.
 // [AI-assisted: Claude Code] The switch sends each state to its own update and
 // drawing code. Update happens before BeginDrawing so input is handled first.
@@ -550,7 +857,11 @@ static void UpdateDrawFrame(void *arg)
     Game *game = (Game *)arg;
     game->frameCount++;
 
-    if (game->state == STATE_MENU) {
+    if (game->state == STATE_TITLE) {
+        UpdateTitle(game);
+    } else if (game->state == STATE_SKIN) {
+        UpdateSkin(game);
+    } else if (game->state == STATE_MENU) {
         UpdateMenu(game);
     } else if (game->state == STATE_PLAYING) {
         UpdatePlaying(game);
@@ -561,28 +872,39 @@ static void UpdateDrawFrame(void *arg)
     BeginDrawing();
     ClearBackground(BLACK);
     switch (game->state) {
+    case STATE_TITLE:
+        DrawTitle(game);
+        break;
+    case STATE_SKIN:
+        DrawSkinScreen(game);
+        break;
     case STATE_MENU:
         DrawMenu(game);
         break;
     case STATE_PLAYING:
         DrawMap(game->map);
-        DrawSnake(game->map, game->snake);
+        DrawSnake(game->map, game->snake, GetSkin(game->skinIndex));
         DrawHud(game);
         break;
     case STATE_GAMEOVER:
         DrawMap(game->map);       // keep the final position visible
-        DrawSnake(game->map, game->snake);
+        DrawSnake(game->map, game->snake, GetSkin(game->skinIndex));
         DrawHud(game);
         // Dark band across the middle so the message is easy to read.
-        DrawRectangle(0, SCREEN_HEIGHT / 2 - 60, SCREEN_WIDTH, 170, Fade(BLACK, 0.75f));
+        DrawRectangle(0, SCREEN_HEIGHT / 2 - 60, SCREEN_WIDTH, 205, Fade(BLACK, 0.75f));
         if (game->won == 1) {
             DrawText("YOU WIN!", 280, SCREEN_HEIGHT / 2 - 40, 60, GREEN);
         } else {
             DrawText("GAME OVER", 250, SCREEN_HEIGHT / 2 - 40, 60, RED);
         }
-        DrawText(TextFormat("Final score: %d", game->score),
-                 250, SCREEN_HEIGHT / 2 + 30, 28, YELLOW);
-        DrawText("Press Enter to play again", 250, SCREEN_HEIGHT / 2 + 70, 24, WHITE);
+        DrawCenteredText(TextFormat("Score: %d      Total: %d", game->score, game->totalScore),
+                         SCREEN_HEIGHT / 2 + 30, 28, YELLOW);
+        if (game->newUnlocks > 0) {
+            DrawCenteredText("New skin unlocked! Check the Skin screen.",
+                             SCREEN_HEIGHT / 2 + 70, 22, GREEN);
+        }
+        DrawCenteredText("Enter: play again     Esc: main screen",
+                         SCREEN_HEIGHT / 2 + 105, 24, WHITE);
         break;
     }
     EndDrawing();
@@ -598,13 +920,15 @@ int main(void)
 
     srand((unsigned int)time(NULL));   // seed once so food positions differ per run
     InitWindow(SCREEN_WIDTH, SCREEN_HEIGHT, "Snake");
+    SetExitKey(KEY_NULL);   // raylib closes the window on Esc by default; Esc now means "back"
 
 #if defined(PLATFORM_WEB)
     // The browser controls the loop; pass the game pointer as the argument.
     emscripten_set_main_loop_arg(UpdateDrawFrame, game, 0, 1);
 #else
     SetTargetFPS(60);
-    while (!WindowShouldClose()) {
+    // The window's X button still works; the Exit button sets game->shouldExit.
+    while (WindowShouldClose() == 0 && game->shouldExit == 0) {
         UpdateDrawFrame(game);
     }
 #endif
