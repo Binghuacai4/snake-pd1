@@ -93,6 +93,18 @@ int SnakeHitsSegment(const Snake *snake, int x, int y, int grow)
     return 0;
 }
 
+// [AI-assisted: Claude Code] Remove `amount` segments from the tail end, but
+// always keep at least the head. Same trick as moving: nothing is copied or
+// freed, the length number just gets smaller and the old cells are ignored.
+// Checked: shrinking length 8 by 3 gives 5; shrinking length 2 or 1 gives 1.
+void ShrinkSnake(Snake *snake, int amount)
+{
+    snake->length -= amount;
+    if (snake->length < 1) {
+        snake->length = 1;
+    }
+}
+
 // Free everything CreateSnake allocated, in reverse order.
 void FreeSnake(Snake *snake)
 {
