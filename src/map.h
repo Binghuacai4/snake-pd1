@@ -6,12 +6,15 @@
 #define MAP_MIN_SIZE 5    // required by the spec
 #define MAP_MAX_SIZE 40   // keeps each cell large enough to see
 
-// What a map cell can contain. The snake is stored separately.
+// What a map cell can contain. The snake is stored separately. There is one
+// kind of star per booster: the color the player sees decides what it gives.
 typedef enum {
     CELL_EMPTY,
     CELL_FOOD,
     CELL_OBSTACLE,
-    CELL_BOOSTER
+    CELL_STAR_SPEED,      // Speed Booster
+    CELL_STAR_REDUCER,    // Size Reducer
+    CELL_STAR_LIFE        // Extra Life
 } CellType;
 
 typedef struct {

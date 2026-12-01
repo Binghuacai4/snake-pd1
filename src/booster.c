@@ -30,6 +30,47 @@ BoosterType RollBoosterType(void)
     return (BoosterType)(rand() % BOOSTER_COUNT);
 }
 
+// [AI-assisted: Claude Code] 1 if this map cell holds a star (of any color).
+// Checked: true for the three star cells; false for empty, food and obstacle cells.
+int IsBoosterCell(CellType cell)
+{
+    if (cell == CELL_STAR_SPEED || cell == CELL_STAR_REDUCER || cell == CELL_STAR_LIFE) {
+        return 1;
+    }
+    return 0;
+}
+
+// [AI-assisted: Claude Code] Which booster a star cell stands for. Only call it
+// for a cell where IsBoosterCell() is 1 (any other cell gives Speed Booster).
+// Checked: each star cell maps to its own booster, and mapping a booster to a cell and
+// back gives the same booster for all three.
+BoosterType CellToBooster(CellType cell)
+{
+    switch (cell) {
+    case CELL_STAR_REDUCER:
+        return BOOSTER_SIZE_REDUCER;
+    case CELL_STAR_LIFE:
+        return BOOSTER_EXTRA_LIFE;
+    default:
+        return BOOSTER_SPEED;
+    }
+}
+
+// [AI-assisted: Claude Code] The star cell that holds a given booster.
+// Checked: the three boosters give three different star cells, and IsBoosterCell()
+// is true for each of them.
+CellType BoosterToCell(BoosterType type)
+{
+    switch (type) {
+    case BOOSTER_SIZE_REDUCER:
+        return CELL_STAR_REDUCER;
+    case BOOSTER_EXTRA_LIFE:
+        return CELL_STAR_LIFE;
+    default:
+        return CELL_STAR_SPEED;
+    }
+}
+
 // Apply the effect of one booster. The switch has one case per booster, so it
 // is easy to see (and change) what each one does.
 void ApplyBooster(BoosterState *state, Snake *snake, BoosterType type)
