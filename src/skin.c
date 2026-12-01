@@ -84,8 +84,8 @@ Skin GetSkin(int index)
         break;
     default:
         skin.name = "Classic Green";
-        skin.head = LIME;
-        skin.body = GREEN;
+        skin.head = GREEN;      // raylib's GREEN is the bright one, LIME the darker one
+        skin.body = LIME;
         break;
     }
     return skin;
