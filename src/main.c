@@ -21,6 +21,8 @@
 #define INPUT_MAX_DIGITS 2   // map size is at most 40, so 2 digits is enough
 #define MOVE_INTERVAL 0.2f   // seconds per snake step (0.2 = 5 cells per second)
 #define HUD_HEIGHT 40        // strip at the top of the window for lives / messages
+#define WIN_SCORE 5000       // reaching this score in one round wins the game
+#define HUD_FONT_SIZE 22     // text size of the top strip
 
 // [AI-assisted: Claude Code] Which screen the game is showing right now.
 // One enum lets UpdateDrawFrame pick what to update/draw with a single switch.
@@ -434,6 +436,22 @@ static void EndRound(Game *game)
     game->state = STATE_GAMEOVER;
 }
 
+// [AI-assisted: Claude Code] Win check: if this round's score has reached
+// WIN_SCORE, mark the round as won and end it. Returns 1 if the round ended,
+// so the caller can stop updating.
+// Checked: scores 4900 and 4999 do not win; exactly 5000 and an overshoot of
+// 5200 do win, bank the score into the saved total and show the game over
+// screen with won = 1; a round that ends by crashing is not marked as won.
+static int CheckWin(Game *game)
+{
+    if (game->score >= WIN_SCORE) {
+        game->won = 1;
+        EndRound(game);
+        return 1;
+    }
+    return 0;
+}
+
 // [AI-assisted: Claude Code] The snake hit a wall or itself. With an extra life
 // the player loses one life and the snake stands still until a key is pressed;
 // with no extra life the game ends.
@@ -540,6 +558,9 @@ static void UpdatePlaying(Game *game)
         // Score first: a Speed Booster picked up by THIS food only counts for
         // the next food.
         game->score += GetFoodScore(&game->boosters);
+        if (CheckWin(game) == 1) {
+            return;
+        }
         if (target == CELL_BOOSTER) {
             ApplyBooster(&game->boosters, snake, RollBoosterType());
         }
@@ -571,26 +592,30 @@ static void UpdateGameOver(Game *game)
 
 // [AI-assisted: Claude Code] The strip at the top: lives, Speed Booster time
 // left, a short "Got: ..." message after a booster, or the start prompt.
-// Checked: in play, lives, the Speed countdown, the right-aligned score and
-// the "Got: ..." message all show without overlapping each other.
+// Checked: with font size 22, the measured text widths leave at least 30 px
+// between lives, speed timer, message and score, even for a 5-digit score.
+// The new "Score: N / 5000" text has not been looked at in the running game.
 static void DrawHud(const Game *game)
 {
-    DrawText(TextFormat("Lives: %d", game->boosters.lives), 20, 8, 24, WHITE);
+    // Font 22 and these x positions were chosen by measuring the text widths,
+    // so the speed timer, the message and the score never overlap.
+    DrawText(TextFormat("Lives: %d", game->boosters.lives), 20, 9, HUD_FONT_SIZE, WHITE);
 
     if (game->boosters.speedTimeLeft > 0.0f) {
         DrawText(TextFormat("SPEED %.1fs", game->boosters.speedTimeLeft),
-                 160, 8, 24, ORANGE);
+                 130, 9, HUD_FONT_SIZE, ORANGE);
     }
 
     // Score is right-aligned: measure the text to find where it must start.
-    const char *scoreText = TextFormat("Score: %d", game->score);
-    DrawText(scoreText, SCREEN_WIDTH - MeasureText(scoreText, 24) - 20, 8, 24, WHITE);
+    const char *scoreText = TextFormat("Score: %d / %d", game->score, WIN_SCORE);
+    DrawText(scoreText, SCREEN_WIDTH - MeasureText(scoreText, HUD_FONT_SIZE) - 20,
+             9, HUD_FONT_SIZE, WHITE);
 
     if (game->waitingForInput == 1) {
-        DrawText("Press WASD to move", 330, 8, 24, WHITE);
+        DrawText("Press WASD to move", 290, 9, HUD_FONT_SIZE, WHITE);
     } else if (game->boosters.messageTimeLeft > 0.0f) {
         DrawText(TextFormat("Got: %s", BoosterName(game->boosters.lastType)),
-                 330, 8, 24, YELLOW);
+                 290, 9, HUD_FONT_SIZE, YELLOW);
     }
 }
 
