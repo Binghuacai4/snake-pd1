@@ -4,8 +4,10 @@
 // frames without global variables.
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 #include "map.h"
 #include "snake.h"
+#include "booster.h"
 #include "raylib.h"
 #if defined(PLATFORM_WEB)
 #include <emscripten/emscripten.h>
@@ -15,6 +17,7 @@
 #define SCREEN_HEIGHT 600
 #define INPUT_MAX_DIGITS 2   // map size is at most 40, so 2 digits is enough
 #define MOVE_INTERVAL 0.2f   // seconds per snake step (0.2 = 5 cells per second)
+#define HUD_HEIGHT 40        // strip at the top of the window for lives / messages
 
 // [AI-assisted: Claude Code] Which screen the game is showing right now.
 // One enum lets UpdateDrawFrame pick what to update/draw with a single switch.
@@ -38,13 +41,17 @@ typedef struct {
     // [AI-assisted: Claude Code] Direction: (dirX, dirY) is where the snake went
     // on its last step; (nextDirX, nextDirY) is what the player asked for since.
     // Keeping both stops a fast "right then left" from reversing into itself.
-    // Checked: TODO
+    // Checked: in play, WASD turns the snake, and pressing the opposite key
+    // does not make it reverse into its own body.
     int dirX;
     int dirY;
     int nextDirX;
     int nextDirY;
     float moveTimer;  // seconds collected since the last snake step
     int waitingForInput;   // 1 = snake stands still until the first valid key
+    int won;               // 1 = the snake filled the whole map (no room for food)
+    BoosterState boosters; // lives and booster timers (see booster.h)
+    int score;             // points collected in this round
     // [AI-assisted: Claude Code] Menu input. Two text fields (0 = width,
     // 1 = height), each a tiny char buffer. We keep the typed text as a string
     // and only convert it to a number when the player presses Enter.
@@ -107,17 +114,21 @@ static void DestroyGame(Game *game)
 // starts on screen. DrawMap and DrawSnake both need the same numbers, so they
 // share this function instead of copying the math. The three results come back
 // through pointers because a C function can only return one value.
-// Checked: 12x8 gives cell 66 and offset (4, 36); 40x5 gives cell 20 and
-// offset (0, 250); 5x5 gives cell 120 and offset (100, 0). All match a hand
-// calculation, and the map is still drawn centered with square cells.
+// The top HUD_HEIGHT pixels are kept free for the HUD, so the grid is centered
+// in the rest of the window.
+// Checked: 12x8 gives cell 66 and offset (4, 56); 40x5 gives cell 20 and
+// offset (0, 270); 5x5 gives cell 112 and offset (120, 40); 40x40 gives cell
+// 14 and offset (120, 40). The grid never overlaps the HUD strip.
 static void GetMapLayout(const Map *map, int *cellSize, int *offsetX, int *offsetY)
 {
+    int usableHeight = SCREEN_HEIGHT - HUD_HEIGHT;
+
     *cellSize = SCREEN_WIDTH / map->width;
-    if (SCREEN_HEIGHT / map->height < *cellSize) {
-        *cellSize = SCREEN_HEIGHT / map->height;
+    if (usableHeight / map->height < *cellSize) {
+        *cellSize = usableHeight / map->height;
     }
     *offsetX = (SCREEN_WIDTH - *cellSize * map->width) / 2;
-    *offsetY = (SCREEN_HEIGHT - *cellSize * map->height) / 2;
+    *offsetY = HUD_HEIGHT + (usableHeight - *cellSize * map->height) / 2;
 }
 
 // [AI-assisted: Claude Code] Draw the map as a grid of squares, scaled to fit
@@ -139,8 +150,18 @@ static void DrawMap(const Map *map)
             if (map->cells[y][x] == CELL_FOOD) {
                 color = RED;
             }
+            if (map->cells[y][x] == CELL_BOOSTER) {
+                color = YELLOW;
+            }
             DrawRectangleLines(offsetX + x * cellSize, offsetY + y * cellSize,
                                cellSize, cellSize, color);
+            // Food (red) and booster food (yellow) also get a filled dot in
+            // the middle of their cell.
+            if (map->cells[y][x] == CELL_FOOD || map->cells[y][x] == CELL_BOOSTER) {
+                DrawRectangle(offsetX + x * cellSize + cellSize / 4,
+                              offsetY + y * cellSize + cellSize / 4,
+                              cellSize / 2, cellSize / 2, color);
+            }
         }
     }
 }
@@ -167,6 +188,85 @@ static void DrawSnake(const Map *map, const Snake *snake)
         DrawRectangle(offsetX + snake->body[index].x * cellSize,
                       offsetY + snake->body[index].y * cellSize,
                       cellSize, cellSize, color);
+    }
+}
+
+// [AI-assisted: Claude Code] Put one food on a random empty cell that is not
+// under the snake. We first COUNT the valid cells, then pick the n-th one, so
+// it always finishes (guessing random cells could loop forever on a nearly full
+// map). Returns 1 on success, 0 if there is no free cell left.
+// With a small chance (BOOSTER_SPAWN_PERCENT) the new item is a booster food
+// instead of a normal food; both make the snake grow when eaten.
+// Checked: on a 5x5 map with a 3-segment snake, 1000 spawns always gave
+// exactly one item, never under the snake, all 22 free cells were used, and
+// about 22 % were booster foods; on a completely full map it returns 0.
+static int SpawnFood(Map *map, const Snake *snake)
+{
+    CellType item = CELL_FOOD;
+    if (RollBoosterSpawn() == 1) {
+        item = CELL_BOOSTER;
+    }
+
+    int candidates = 0;
+    for (int y = 0; y < map->height; y++) {
+        for (int x = 0; x < map->width; x++) {
+            if (map->cells[y][x] == CELL_EMPTY &&
+                SnakeHitsSegment(snake, x, y, 1) == 0) {
+                candidates++;
+            }
+        }
+    }
+    if (candidates == 0) {
+        return 0;
+    }
+
+    int pick = rand() % candidates;   // which valid cell to use, 0-based
+    for (int y = 0; y < map->height; y++) {
+        for (int x = 0; x < map->width; x++) {
+            if (map->cells[y][x] == CELL_EMPTY &&
+                SnakeHitsSegment(snake, x, y, 1) == 0) {
+                if (pick == 0) {
+                    map->cells[y][x] = item;
+                    return 1;
+                }
+                pick--;
+            }
+        }
+    }
+    return 0;
+}
+
+// [AI-assisted: Claude Code] How many food items (normal or booster) are on the
+// map right now.
+// Checked: the count is 1 after FillFood(1) and 3 after FillFood(3) in the
+// test, and it matches what is drawn in the game.
+static int CountFoodOnMap(const Map *map)
+{
+    int count = 0;
+    for (int y = 0; y < map->height; y++) {
+        for (int x = 0; x < map->width; x++) {
+            if (map->cells[y][x] == CELL_FOOD || map->cells[y][x] == CELL_BOOSTER) {
+                count++;
+            }
+        }
+    }
+    return count;
+}
+
+// [AI-assisted: Claude Code] Spawn food until the map holds `target` items.
+// Existing items are never removed, so if there are already more than target
+// (Speed Booster just ended) nothing happens. Stops early if the map is full.
+// Checked: the test tops up to 1 and then 3 items, never removes any, never
+// puts food under the snake, and with only 2 free cells and target 5 it stops
+// at 2 without looping forever; in play, 3 foods appear during Speed.
+static void FillFood(Map *map, const Snake *snake, int target)
+{
+    int count = CountFoodOnMap(map);
+    while (count < target) {
+        if (SpawnFood(map, snake) == 0) {
+            return;
+        }
+        count++;
     }
 }
 
@@ -208,6 +308,10 @@ static void TryStartGame(Game *game)
     game->nextDirY = 0;
     game->moveTimer = 0.0f;
     game->waitingForInput = 1;               // wait for the player's first key
+    game->won = 0;
+    ResetBoosters(&game->boosters);          // one life, no effects
+    game->score = 0;
+    FillFood(game->map, game->snake, GetTargetFoodCount(&game->boosters));   // first food
 
     game->showError = 0;
     game->state = STATE_PLAYING;
@@ -272,12 +376,30 @@ static void DrawMenu(const Game *game)
     }
 }
 
-// [AI-assisted: Claude Code] One frame of play: read WASD, and every
-// MOVE_INTERVAL seconds move the snake one cell. The frame time is added to a
-// timer; when it passes the interval we step once and subtract the interval
-// (not reset to 0, so the speed stays steady). Hitting a wall or the snake's
-// own body ends the game.
-// Checked: TODO
+// [AI-assisted: Claude Code] The snake hit a wall or itself. With an extra life
+// the player loses one life and the snake stands still until a key is pressed;
+// with no extra life the game ends.
+// Checked: in play, with Extra Life a crash costs one life and the snake waits
+// for a key; with one life left a crash shows GAME OVER.
+static void HandleCrash(Game *game)
+{
+    if (game->boosters.lives > 1) {
+        game->boosters.lives--;
+        game->waitingForInput = 1;
+    } else {
+        game->state = STATE_GAMEOVER;
+    }
+}
+
+// [AI-assisted: Claude Code] One frame of play: read WASD, and every step
+// interval move the snake one cell. The frame time is added to a timer; when
+// it passes the interval we step once and subtract the interval (not reset to
+// 0, so the speed stays steady). The interval comes from the booster system,
+// so Speed Booster makes it shorter. Eating a food grows the snake; eating a
+// booster food also applies a random booster.
+// Checked: in play, the snake waits for the first WASD key, moves at a steady
+// speed, grows and scores when it eats, and the three boosters (faster, shorter,
+// extra life) work; the snake never reverses into itself.
 static void UpdatePlaying(Game *game)
 {
     // A turn is allowed unless it is the exact opposite of the last step.
@@ -313,11 +435,14 @@ static void UpdatePlaying(Game *game)
         game->moveTimer = 0.0f;
     }
 
+    UpdateBoosters(&game->boosters, GetFrameTime());
+    float interval = GetStepInterval(&game->boosters, MOVE_INTERVAL);
+
     game->moveTimer += GetFrameTime();
-    if (game->moveTimer < MOVE_INTERVAL) {
+    if (game->moveTimer < interval) {
         return;
     }
-    game->moveTimer -= MOVE_INTERVAL;
+    game->moveTimer -= interval;
 
     game->dirX = game->nextDirX;
     game->dirY = game->nextDirY;
@@ -330,22 +455,76 @@ static void UpdatePlaying(Game *game)
     if (newX < 0 || newX >= game->map->width || newY < 0 || newY >= game->map->height) {
         outside = 1;
     }
-    if (outside == 1 || SnakeHitsSegment(snake, newX, newY, 0) == 1) {
-        game->state = STATE_GAMEOVER;
+    if (outside == 1) {
+        HandleCrash(game);
         return;
     }
 
-    MoveSnake(snake, game->dirX, game->dirY, 0);
+    // Food ahead means the snake grows: the tail stays, so the length is +1.
+    CellType target = game->map->cells[newY][newX];
+    int grow = 0;
+    if (target == CELL_FOOD || target == CELL_BOOSTER) {
+        grow = 1;
+    }
+    if (SnakeHitsSegment(snake, newX, newY, grow) == 1) {
+        HandleCrash(game);
+        return;
+    }
+
+    MoveSnake(snake, game->dirX, game->dirY, grow);
+
+    if (grow == 1) {
+        game->map->cells[newY][newX] = CELL_EMPTY;       // food eaten
+        // Score first: a Speed Booster picked up by THIS food only counts for
+        // the next food.
+        game->score += GetFoodScore(&game->boosters);
+        if (target == CELL_BOOSTER) {
+            ApplyBooster(&game->boosters, snake, RollBoosterType());
+        }
+        // Refill after applying the booster: starting Speed tops the map up to
+        // 3 foods right away. If nothing could be placed, the map is full.
+        FillFood(game->map, snake, GetTargetFoodCount(&game->boosters));
+        if (CountFoodOnMap(game->map) == 0) {
+            game->won = 1;                               // no room left: you win
+            game->state = STATE_GAMEOVER;
+        }
+    }
 }
 
 // [AI-assisted: Claude Code] On the game over screen, Enter goes back to the
 // menu so the player can type a new size and play again.
-// Checked: TODO
+// Checked: in play, Enter on the game over screen returns to the menu, and the
+// new round starts with the score back at 0.
 static void UpdateGameOver(Game *game)
 {
     if (IsKeyPressed(KEY_ENTER) == 1) {
         game->state = STATE_MENU;
         ResetInput(game);
+    }
+}
+
+// [AI-assisted: Claude Code] The strip at the top: lives, Speed Booster time
+// left, a short "Got: ..." message after a booster, or the start prompt.
+// Checked: in play, lives, the Speed countdown, the right-aligned score and
+// the "Got: ..." message all show without overlapping each other.
+static void DrawHud(const Game *game)
+{
+    DrawText(TextFormat("Lives: %d", game->boosters.lives), 20, 8, 24, WHITE);
+
+    if (game->boosters.speedTimeLeft > 0.0f) {
+        DrawText(TextFormat("SPEED %.1fs", game->boosters.speedTimeLeft),
+                 160, 8, 24, ORANGE);
+    }
+
+    // Score is right-aligned: measure the text to find where it must start.
+    const char *scoreText = TextFormat("Score: %d", game->score);
+    DrawText(scoreText, SCREEN_WIDTH - MeasureText(scoreText, 24) - 20, 8, 24, WHITE);
+
+    if (game->waitingForInput == 1) {
+        DrawText("Press WASD to move", 330, 8, 24, WHITE);
+    } else if (game->boosters.messageTimeLeft > 0.0f) {
+        DrawText(TextFormat("Got: %s", BoosterName(game->boosters.lastType)),
+                 330, 8, 24, YELLOW);
     }
 }
 
@@ -376,15 +555,22 @@ static void UpdateDrawFrame(void *arg)
     case STATE_PLAYING:
         DrawMap(game->map);
         DrawSnake(game->map, game->snake);
-        if (game->waitingForInput == 1) {
-            DrawText("Press W / A / S / D to start", 20, 20, 24, WHITE);
-        }
+        DrawHud(game);
         break;
     case STATE_GAMEOVER:
         DrawMap(game->map);       // keep the final position visible
         DrawSnake(game->map, game->snake);
-        DrawText("GAME OVER", 20, 20, 40, RED);
-        DrawText("Press Enter to play again", 20, 70, 24, WHITE);
+        DrawHud(game);
+        // Dark band across the middle so the message is easy to read.
+        DrawRectangle(0, SCREEN_HEIGHT / 2 - 60, SCREEN_WIDTH, 170, Fade(BLACK, 0.75f));
+        if (game->won == 1) {
+            DrawText("YOU WIN!", 280, SCREEN_HEIGHT / 2 - 40, 60, GREEN);
+        } else {
+            DrawText("GAME OVER", 250, SCREEN_HEIGHT / 2 - 40, 60, RED);
+        }
+        DrawText(TextFormat("Final score: %d", game->score),
+                 250, SCREEN_HEIGHT / 2 + 30, 28, YELLOW);
+        DrawText("Press Enter to play again", 250, SCREEN_HEIGHT / 2 + 70, 24, WHITE);
         break;
     }
     EndDrawing();
@@ -398,6 +584,7 @@ int main(void)
         return 1;
     }
 
+    srand((unsigned int)time(NULL));   // seed once so food positions differ per run
     InitWindow(SCREEN_WIDTH, SCREEN_HEIGHT, "Snake");
 
 #if defined(PLATFORM_WEB)
