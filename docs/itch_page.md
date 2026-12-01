@@ -2,7 +2,7 @@
 
 # Snake
 
-A pixel-art take on the classic Snake, written in C with raylib. Eat apples, dodge stones, grab golden boosters, and reach **5000 points** to win.
+A pixel-art take on the classic Snake, written in C with raylib. Eat apples, dodge stones, grab colored stars, and reach **5000 points** to win.
 
 ## How to play
 
@@ -21,13 +21,15 @@ A pixel-art take on the classic Snake, written in C with raylib. Eat apples, dod
 | M | Music and sound on / off |
 | Mouse | Click the menu buttons |
 
-## Boosters
+## Items
 
-Golden gems are booster foods. Eating one gives you a **random** booster:
+Apples give **100 points** and make the snake one segment longer. About a quarter of the food is a **star** instead. Each star color is a different booster, so you can see what you are about to get:
 
-- **Speed Booster** - the snake is faster for 5 seconds, 3 apples appear at once, and every apple is worth **triple points**.
-- **Size Reducer** - the snake shrinks by 3 segments, so you have more room.
-- **Extra Life** - survive one crash.
+- **Yellow star, Speed Booster** - the snake is faster for 5 seconds, 3 apples appear at once, and every apple is worth **triple points**.
+- **Cyan star, Size Reducer** - the snake shrinks by 3 segments, so you have more room.
+- **Pink star, Extra Life** - survive one crash.
+
+Gray stones are obstacles: hitting one costs a life, like a wall. The **Items** screen in the main menu explains all of this in the game.
 
 ## Skins
 
