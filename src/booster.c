@@ -79,9 +79,8 @@ float GetStepInterval(const BoosterState *state, float baseInterval)
 
 // [AI-assisted: Claude Code] Points for eating one food right now: triple while
 // Speed Booster is active (the faster snake is harder to control, so it pays more).
-// Checked: the test gives 10 normally, 30 during Speed (still 30 after picking
-// Extra Life) and 10 again after it ends; in play, the score goes up by 30
-// per food during Speed.
+// Checked: the test gives 100 normally, 300 during Speed (still 300 after
+// picking Extra Life) and 100 again after it ends.
 int GetFoodScore(const BoosterState *state)
 {
     if (state->speedTimeLeft > 0.0f) {

@@ -14,7 +14,7 @@
 #define BOOSTER_SHRINK_AMOUNT   3      // segments removed by Size Reducer
 #define BOOSTER_MESSAGE_SECONDS 2.0f   // how long "Got: ..." stays on screen
 #define SPEED_FOOD_COUNT        3      // foods kept on the map during Speed Booster
-#define SCORE_PER_FOOD          10     // points for one food
+#define SCORE_PER_FOOD          100    // points for one food
 #define SCORE_SPEED_MULTIPLIER  3      // points are multiplied by this during Speed Booster
 
 typedef enum {
