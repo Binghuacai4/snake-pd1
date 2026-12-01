@@ -50,6 +50,49 @@ void PlaceSnake(Snake *snake, int headX, int headY, int length)
     }
 }
 
+// [AI-assisted: Claude Code] Move the snake one cell by (dx, dy).
+// Circular buffer trick: the head index steps back by one (wrapping around),
+// and the new head position is written there. Nothing else is copied. The old
+// tail is dropped just by NOT counting it any more (length stays the same).
+// If grow is 1 the length goes up by one, so the tail is kept.
+// Checked: on a capacity-5 buffer, 13 steps right keep the 3 segments in a
+// straight line while the head index wraps around; turning down and growing
+// also give the expected cells.
+void MoveSnake(Snake *snake, int dx, int dy, int grow)
+{
+    Point oldHead = snake->body[snake->head];
+
+    // + capacity keeps the number positive before the % (no negative index).
+    snake->head = (snake->head - 1 + snake->capacity) % snake->capacity;
+    snake->body[snake->head].x = oldHead.x + dx;
+    snake->body[snake->head].y = oldHead.y + dy;
+
+    if (grow == 1 && snake->length < snake->capacity) {
+        snake->length++;
+    }
+}
+
+// [AI-assisted: Claude Code] Return 1 if the cell (x, y) is part of the snake.
+// When the snake is not growing this step, the tail will move away, so the
+// tail cell is skipped (the head may safely move into it).
+// Checked: body and head cells return 1; the tail cell returns 0 when not
+// growing and 1 when growing; an empty cell returns 0.
+int SnakeHitsSegment(const Snake *snake, int x, int y, int grow)
+{
+    int count = snake->length;
+    if (grow == 0) {
+        count--;
+    }
+
+    for (int i = 0; i < count; i++) {
+        int index = (snake->head + i) % snake->capacity;
+        if (snake->body[index].x == x && snake->body[index].y == y) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 // Free everything CreateSnake allocated, in reverse order.
 void FreeSnake(Snake *snake)
 {

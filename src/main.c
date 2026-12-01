@@ -14,6 +14,7 @@
 #define SCREEN_WIDTH  800
 #define SCREEN_HEIGHT 600
 #define INPUT_MAX_DIGITS 2   // map size is at most 40, so 2 digits is enough
+#define MOVE_INTERVAL 0.2f   // seconds per snake step (0.2 = 5 cells per second)
 
 // [AI-assisted: Claude Code] Which screen the game is showing right now.
 // One enum lets UpdateDrawFrame pick what to update/draw with a single switch.
@@ -34,6 +35,16 @@ typedef struct {
     GameState state;
     Map *map;         // NULL until a map has been created
     Snake *snake;     // NULL until the game starts (created after the map)
+    // [AI-assisted: Claude Code] Direction: (dirX, dirY) is where the snake went
+    // on its last step; (nextDirX, nextDirY) is what the player asked for since.
+    // Keeping both stops a fast "right then left" from reversing into itself.
+    // Checked: TODO
+    int dirX;
+    int dirY;
+    int nextDirX;
+    int nextDirY;
+    float moveTimer;  // seconds collected since the last snake step
+    int waitingForInput;   // 1 = snake stands still until the first valid key
     // [AI-assisted: Claude Code] Menu input. Two text fields (0 = width,
     // 1 = height), each a tiny char buffer. We keep the typed text as a string
     // and only convert it to a number when the player presses Enter.
@@ -191,6 +202,12 @@ static void TryStartGame(Game *game)
         return;
     }
     PlaceSnake(game->snake, width / 2, height / 2, 3);
+    game->dirX = 1;                          // starts moving right
+    game->dirY = 0;
+    game->nextDirX = 1;
+    game->nextDirY = 0;
+    game->moveTimer = 0.0f;
+    game->waitingForInput = 1;               // wait for the player's first key
 
     game->showError = 0;
     game->state = STATE_PLAYING;
@@ -255,6 +272,83 @@ static void DrawMenu(const Game *game)
     }
 }
 
+// [AI-assisted: Claude Code] One frame of play: read WASD, and every
+// MOVE_INTERVAL seconds move the snake one cell. The frame time is added to a
+// timer; when it passes the interval we step once and subtract the interval
+// (not reset to 0, so the speed stays steady). Hitting a wall or the snake's
+// own body ends the game.
+// Checked: TODO
+static void UpdatePlaying(Game *game)
+{
+    // A turn is allowed unless it is the exact opposite of the last step.
+    // `pressed` becomes 1 when a valid direction key was accepted this frame.
+    int pressed = 0;
+    if (IsKeyPressed(KEY_W) == 1 && game->dirY != 1) {
+        game->nextDirX = 0;
+        game->nextDirY = -1;
+        pressed = 1;
+    }
+    if (IsKeyPressed(KEY_S) == 1 && game->dirY != -1) {
+        game->nextDirX = 0;
+        game->nextDirY = 1;
+        pressed = 1;
+    }
+    if (IsKeyPressed(KEY_A) == 1 && game->dirX != 1) {
+        game->nextDirX = -1;
+        game->nextDirY = 0;
+        pressed = 1;
+    }
+    if (IsKeyPressed(KEY_D) == 1 && game->dirX != -1) {
+        game->nextDirX = 1;
+        game->nextDirY = 0;
+        pressed = 1;
+    }
+
+    // Before the first valid key the snake stands still and no time is saved.
+    if (game->waitingForInput == 1) {
+        if (pressed == 0) {
+            return;
+        }
+        game->waitingForInput = 0;
+        game->moveTimer = 0.0f;
+    }
+
+    game->moveTimer += GetFrameTime();
+    if (game->moveTimer < MOVE_INTERVAL) {
+        return;
+    }
+    game->moveTimer -= MOVE_INTERVAL;
+
+    game->dirX = game->nextDirX;
+    game->dirY = game->nextDirY;
+
+    Snake *snake = game->snake;
+    int newX = snake->body[snake->head].x + game->dirX;
+    int newY = snake->body[snake->head].y + game->dirY;
+
+    int outside = 0;
+    if (newX < 0 || newX >= game->map->width || newY < 0 || newY >= game->map->height) {
+        outside = 1;
+    }
+    if (outside == 1 || SnakeHitsSegment(snake, newX, newY, 0) == 1) {
+        game->state = STATE_GAMEOVER;
+        return;
+    }
+
+    MoveSnake(snake, game->dirX, game->dirY, 0);
+}
+
+// [AI-assisted: Claude Code] On the game over screen, Enter goes back to the
+// menu so the player can type a new size and play again.
+// Checked: TODO
+static void UpdateGameOver(Game *game)
+{
+    if (IsKeyPressed(KEY_ENTER) == 1) {
+        game->state = STATE_MENU;
+        ResetInput(game);
+    }
+}
+
 // Runs once per frame: read input -> update -> draw.
 // [AI-assisted: Claude Code] The switch sends each state to its own update and
 // drawing code. Update happens before BeginDrawing so input is handled first.
@@ -267,6 +361,10 @@ static void UpdateDrawFrame(void *arg)
 
     if (game->state == STATE_MENU) {
         UpdateMenu(game);
+    } else if (game->state == STATE_PLAYING) {
+        UpdatePlaying(game);
+    } else if (game->state == STATE_GAMEOVER) {
+        UpdateGameOver(game);
     }
 
     BeginDrawing();
@@ -278,9 +376,15 @@ static void UpdateDrawFrame(void *arg)
     case STATE_PLAYING:
         DrawMap(game->map);
         DrawSnake(game->map, game->snake);
+        if (game->waitingForInput == 1) {
+            DrawText("Press W / A / S / D to start", 20, 20, 24, WHITE);
+        }
         break;
     case STATE_GAMEOVER:
-        DrawText("GAME OVER (todo)", 20, 20, 20, GREEN);
+        DrawMap(game->map);       // keep the final position visible
+        DrawSnake(game->map, game->snake);
+        DrawText("GAME OVER", 20, 20, 40, RED);
+        DrawText("Press Enter to play again", 20, 70, 24, WHITE);
         break;
     }
     EndDrawing();

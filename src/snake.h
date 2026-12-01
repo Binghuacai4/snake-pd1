@@ -20,5 +20,7 @@ typedef struct {
 Snake *CreateSnake(int capacity);
 void FreeSnake(Snake *snake);
 void PlaceSnake(Snake *snake, int headX, int headY, int length);
+void MoveSnake(Snake *snake, int dx, int dy, int grow);
+int SnakeHitsSegment(const Snake *snake, int x, int y, int grow);
 
 #endif
