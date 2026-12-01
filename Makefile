@@ -21,4 +21,12 @@ web: $(SRC)
 	python -c "import os; os.makedirs('build/web', exist_ok=True)"
 	emcc $(SRC) -o build/web/index.html $(WEBFLAGS) -I$(RAYLIB_WEB) $(RAYLIB_WEB)/libraylib.web.a --shell-file $(RAYLIB_WEB)/minshell.html
 
-.PHONY: web
+# [AI-assisted: Claude Code] Pack the web build for itch.io. itch.io wants one
+# zip with index.html at its top level, so the three build files are written
+# into snake-web.zip without the build/web/ folder in front of their names.
+# Checked: "mingw32-make itch" builds the web version and creates
+# snake-web.zip with index.html, index.js and index.wasm at the top level.
+itch: web
+	python -c "import zipfile; z = zipfile.ZipFile('snake-web.zip', 'w', zipfile.ZIP_DEFLATED); [z.write('build/web/' + f, f) for f in ('index.html', 'index.js', 'index.wasm')]; z.close()"
+
+.PHONY: web itch
