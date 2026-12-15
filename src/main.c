@@ -58,6 +58,8 @@ typedef struct {
     int nextDirX;
     int nextDirY;
     float moveTimer;  // seconds collected since the last snake step
+    Point prevTail;   // where the tail was before the last step (for smooth drawing)
+    int animate;      // 1 = a step happened since start/crash, so slide between cells
     int waitingForInput;   // 1 = snake stands still until the first valid key
     int won;               // 1 = the snake filled the whole map (no room for food)
     BoosterState boosters; // lives and booster timers (see booster.h)
@@ -249,7 +251,11 @@ static void DrawMap(const Map *map)
 // Checked: screenshots on 5 x 5, 12 x 8 and 40 x 40 maps in three skins: shaded square
 // tiles with a light top and dark bottom, a smaller tail, and square eyes that look
 // left when the snake travels left. Still readable at 13 pixels per cell.
-static void DrawSnake(const Map *map, const Snake *snake, Skin skin)
+// Smooth movement: the game logic still moves in whole cells, but each segment is
+// DRAWN part-way between its old cell and its new one. Segment i came from where
+// segment i + 1 is now (the body shifts one place per step); only the tail needs
+// the saved prevTail. t goes 0 -> 1 between two steps (1 = no animation).
+static void DrawSnake(const Map *map, const Snake *snake, Skin skin, Point prevTail, float t)
 {
     int cellSize;
     int offsetX;
@@ -268,7 +274,13 @@ static void DrawSnake(const Map *map, const Snake *snake, Skin skin)
         if (i == snake->length - 1 && snake->length > 1) {
             inset = pad * 3.0f;                       // tapered tail
         }
-        Rectangle tile = { offsetX + cell.x * cellSize + inset, offsetY + cell.y * cellSize + inset,
+        Point from = prevTail;
+        if (i < snake->length - 1) {
+            from = snake->body[(snake->head + i + 1) % snake->capacity];
+        }
+        float drawX = from.x + (cell.x - from.x) * t;
+        float drawY = from.y + (cell.y - from.y) * t;
+        Rectangle tile = { offsetX + drawX * cellSize + inset, offsetY + drawY * cellSize + inset,
                            cellSize - 2 * inset, cellSize - 2 * inset };
 
         Color color = skin.body;
@@ -289,8 +301,14 @@ static void DrawSnake(const Map *map, const Snake *snake, Skin skin)
         dirX = (float)(head.x - next.x);
         dirY = (float)(head.y - next.y);
     }
-    DrawSnakeEyes(offsetX + head.x * cellSize + cellSize / 2.0f,
-                  offsetY + head.y * cellSize + cellSize / 2.0f,
+    Point headFrom = prevTail;
+    if (snake->length > 1) {
+        headFrom = snake->body[(snake->head + 1) % snake->capacity];
+    }
+    float headDrawX = headFrom.x + (head.x - headFrom.x) * t;
+    float headDrawY = headFrom.y + (head.y - headFrom.y) * t;
+    DrawSnakeEyes(offsetX + headDrawX * cellSize + cellSize / 2.0f,
+                  offsetY + headDrawY * cellSize + cellSize / 2.0f,
                   dirX, dirY, (float)cellSize);
 }
 
@@ -412,7 +430,9 @@ static void TryStartGame(Game *game)
     game->nextDirX = 1;
     game->nextDirY = 0;
     game->moveTimer = 0.0f;
+    game->prevTail = game->snake->body[(game->snake->head + game->snake->length - 1) % game->snake->capacity];
     game->waitingForInput = 1;               // wait for the player's first key
+    game->animate = 0;
     game->won = 0;
     ResetBoosters(&game->boosters);          // one life, no effects
     game->score = 0;
@@ -610,6 +630,7 @@ static void HandleCrash(Game *game)
     if (game->boosters.lives > 1) {
         game->boosters.lives--;
         game->waitingForInput = 1;
+        game->animate = 0;
     } else {
         EndRound(game);
     }
@@ -699,7 +720,10 @@ static void UpdatePlaying(Game *game)
         return;
     }
 
+    // Remember the tail's old cell so DrawSnake can slide the tail out of it.
+    game->prevTail = snake->body[(snake->head + snake->length - 1) % snake->capacity];
     MoveSnake(snake, game->dirX, game->dirY, grow);
+    game->animate = 1;
 
     if (grow == 1) {
         game->map->cells[newY][newX] = CELL_EMPTY;       // food eaten
@@ -711,6 +735,8 @@ static void UpdatePlaying(Game *game)
         }
         if (IsBoosterCell(target) == 1) {
             ApplyBooster(&game->boosters, snake, CellToBooster(target));
+            // Size Reducer may have cut the tail off: restart the tail from where it is now.
+            game->prevTail = snake->body[(snake->head + snake->length - 1) % snake->capacity];
             PlayEffect(&game->audio, SOUND_BOOSTER);
         } else {
             PlayEffect(&game->audio, SOUND_EAT);
@@ -1383,6 +1409,18 @@ static void UpdateDrawFrame(void *arg)
 
     BeginDrawing();
     ClearBackground(BLACK);
+    // How far the snake is between two steps. Standing still (waiting for a key,
+    // crashed, game over) means no animation, so t = 1.
+    float t = 1.0f;
+    if (game->state == STATE_PLAYING && game->waitingForInput == 0 && game->animate == 1) {
+        t = game->moveTimer / GetStepInterval(&game->boosters, MOVE_INTERVAL);
+        if (t > 1.0f) {
+            t = 1.0f;
+        }
+        if (t < 0.0f) {
+            t = 0.0f;
+        }
+    }
     switch (game->state) {
     case STATE_TITLE:
         DrawTitle(game);
@@ -1398,12 +1436,12 @@ static void UpdateDrawFrame(void *arg)
         break;
     case STATE_PLAYING:
         DrawMap(game->map);
-        DrawSnake(game->map, game->snake, GetSkin(game->skinIndex));
+        DrawSnake(game->map, game->snake, GetSkin(game->skinIndex), game->prevTail, t);
         DrawHud(game);
         break;
     case STATE_GAMEOVER:
         DrawMap(game->map);       // keep the final position visible
-        DrawSnake(game->map, game->snake, GetSkin(game->skinIndex));
+        DrawSnake(game->map, game->snake, GetSkin(game->skinIndex), game->prevTail, 1.0f);
         DrawHud(game);
         DrawGameOverMessage(game);
         break;
@@ -1420,6 +1458,7 @@ int main(void)
     }
 
     srand((unsigned int)time(NULL));   // seed once so food positions differ per run
+    SetConfigFlags(FLAG_VSYNC_HINT);   // sync to the monitor refresh: no tearing
     InitWindow(SCREEN_WIDTH, SCREEN_HEIGHT, "Snake");
     SetExitKey(KEY_NULL);   // raylib closes the window on Esc by default; Esc now means "back"
     InitGameAudio(&game->audio);   // needs the window to exist first
