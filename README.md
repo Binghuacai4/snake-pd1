@@ -10,7 +10,7 @@ It runs as a Windows desktop program and as a web game on itch.io.
 |---|---|
 | Play in the browser (itch.io) | https://binghuacai4.itch.io/snake |
 | 10-minute code walkthrough video | TODO: add link |
-| 1-minute gameplay showcase video | TODO: add link |
+| 1-minute gameplay showcase video | https://youtu.be/G2BxV49NiVE |
 
 ## Division of Labor
 
